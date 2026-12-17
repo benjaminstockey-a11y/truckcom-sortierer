@@ -220,11 +220,18 @@ class SchrittLabel : Label
 class Kopfleiste : Panel
 {
     public string Titel = "", Untertitel = "", Rechts = "";
+    readonly Image logo;
 
     public Kopfleiste(Icon icon)
     {
         Height = 72; Dock = DockStyle.Top;
         Design.DoppelPuffer(this);
+        try
+        {
+            var st = Assembly.GetExecutingAssembly().GetManifestResourceStream("logo.png");
+            if (st != null) logo = Image.FromStream(st);
+        }
+        catch { logo = null; }
     }
 
     protected override void OnPaint(PaintEventArgs e)
@@ -236,6 +243,16 @@ class Kopfleiste : Panel
         int x = 22;
         // Logo (wie das Programmsymbol): Paket, das sich in zwei Richtungen aufteilt
         var lr = new Rectangle(x - 2, (Height - 48) / 2, 48, 48);
+        if (logo != null)
+        {
+            // Logo mit weißem Rand, damit es sich von der roten Leiste abhebt
+            using (var rand = new SolidBrush(Color.FromArgb(70, 255, 255, 255)))
+            using (var pfad = Design.Rund(new Rectangle(lr.X - 3, lr.Y - 3, lr.Width + 6, lr.Height + 6), 13))
+                g.FillPath(rand, pfad);
+            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+            g.DrawImage(logo, lr);
+        }
+        else
         using (var hell = new SolidBrush(Color.FromArgb(45, 255, 255, 255)))
         using (var path = Design.Rund(lr, 10))
             g.FillPath(hell, path);
