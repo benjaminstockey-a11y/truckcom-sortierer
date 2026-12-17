@@ -22,30 +22,23 @@ class MainForm : Form
     FlowLayoutPanel zuordnenLeiste;
     Label lblDetail;
     Button btnSortieren, btnOeffnenBT, btnOeffnenWS, btnQuelleZip, btnQuelleOrdner;
-    ProgressBar fortschritt;
+    Balken fortschritt;
 
-    static readonly Color Rot = Color.FromArgb(200, 30, 45);
 
     public MainForm(string startQuelle)
     {
-        Text = App.DisplayName + "  " + AppVersion.Text;
+        Text = App.DisplayName;
         try { Icon = Icon.ExtractAssociatedIcon(App.CurrentExe); } catch { }
         Font = new Font("Segoe UI", 9.5f);
-        MinimumSize = new Size(860, 560);
-        Size = new Size(1100, 720);
+        MinimumSize = new Size(980, 680);
+        Size = new Size(1180, 820);
         StartPosition = FormStartPosition.CenterScreen;
-        AllowDrop = true;
-        DragEnter += (s, e) => { if (e.Data.GetDataPresent(DataFormats.FileDrop)) e.Effect = DragDropEffects.Copy; };
-        DragDrop += (s, e) =>
-        {
-            var f = (string[])e.Data.GetData(DataFormats.FileDrop);
-            if (f != null && f.Length > 0) QuelleLaden(f[0]);
-        };
 
         Aufbauen();
 
         Shown += (s, e) =>
         {
+            ActiveControl = btnQuelleZip;
             if (!string.IsNullOrEmpty(startQuelle)) QuelleLaden(startQuelle);
             UpdateImHintergrund();
         };
@@ -64,106 +57,195 @@ class MainForm : Form
 
     bool updateInstalliert;
 
+    Kopfleiste kopf;
+    Ablage ablage;
+    Kachel kGesamt, kBT, kWS, kUnbekannt;
+
     void Aufbauen()
     {
-        var haupt = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 7, Padding = new Padding(10) };
-        haupt.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        haupt.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        haupt.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        haupt.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        haupt.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        haupt.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        haupt.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        Controls.Add(haupt);
+        BackColor = Design.Hintergrund;
+        ForeColor = Design.Text;
+        Design.DoppelPuffer(this);
 
-        // Update-Hinweis
-        updateLeiste = new Panel { Dock = DockStyle.Top, Height = 38, BackColor = Color.FromArgb(255, 243, 205), Visible = false, Margin = new Padding(0, 0, 0, 8) };
-        updateText = new Label { AutoSize = false, Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft, Padding = new Padding(8, 0, 0, 0) };
-        updateKnopf = new Button { Text = "Jetzt aktualisieren", Dock = DockStyle.Right, Width = 160 };
+        // ---------- Kopfleiste ----------
+        kopf = new Kopfleiste(Icon);
+        kopf.Titel = App.DisplayName;
+        kopf.Untertitel = "Toyota-Softwarepakete automatisch für TruckCom sortieren";
+        kopf.Rechts = "Version " + AppVersion.Text;
+
+        // ---------- Update-Hinweis ----------
+        updateLeiste = new Panel { Dock = DockStyle.Top, Height = 40, BackColor = Design.OrangeHell, Visible = false, Padding = new Padding(20, 5, 20, 5) };
+        updateText = new Label { AutoSize = false, Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft, ForeColor = Design.Text, Font = Design.Schrift(9.5f) };
+        updateKnopf = Design.Knopf("Jetzt aktualisieren", Design.Art.Sekundaer);
+        updateKnopf.AutoSize = false; updateKnopf.Width = 170; updateKnopf.Dock = DockStyle.Right;
         updateKnopf.Click += (s, e) => UpdateStarten();
         updateLeiste.Controls.Add(updateText); updateLeiste.Controls.Add(updateKnopf);
-        haupt.Controls.Add(updateLeiste, 0, 0);
-        updateLeiste.Dock = DockStyle.Fill;
 
-        // 1. Quelle
-        var grpQuelle = Gruppe("1.  Heruntergeladene ZIP-Datei (oder entpackten Ordner) wählen – oder einfach ins Fenster ziehen");
-        var tq = Zeile(3);
-        txtQuelle = new TextBox { Dock = DockStyle.Fill, ReadOnly = true, Text = "" };
-        btnQuelleZip = new Button { Text = "ZIP-Datei wählen…", AutoSize = true };
-        btnQuelleOrdner = new Button { Text = "Ordner wählen…", AutoSize = true };
-        btnQuelleZip.Click += (s, e) =>
+        // ---------- Fußleiste ----------
+        var fuss = new Panel { Dock = DockStyle.Bottom, Height = 70, BackColor = Color.White, Padding = new Padding(20, 12, 20, 12) };
+        fuss.Paint += (s, e) => { using (var pen = new Pen(Design.Rahmen)) e.Graphics.DrawLine(pen, 0, 0, fuss.Width, 0); };
+        var fussTabelle = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 4, RowCount = 1, BackColor = Color.White };
+        fussTabelle.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        fussTabelle.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 240));
+        fussTabelle.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        fussTabelle.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        var statusBox = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, AutoSize = true, Anchor = AnchorStyles.Left, WrapContents = false, Margin = new Padding(0), BackColor = Color.White };
+        lblStatus = new Label { AutoSize = true, Text = "Bereit.", Font = Design.Schrift(9.5f, FontStyle.Bold), ForeColor = Design.Text, Margin = new Padding(0, 0, 0, 2) };
+        lblDetail = new Label { AutoSize = true, Text = "", Font = Design.Schrift(8.75f), ForeColor = Design.Grau, Margin = new Padding(0) };
+        statusBox.Controls.Add(lblStatus); statusBox.Controls.Add(lblDetail);
+        fortschritt = new Balken { Anchor = AnchorStyles.Left | AnchorStyles.Right, Visible = false, Margin = new Padding(10, 0, 16, 0) };
+        btnAbbrechen = Design.Knopf("Abbrechen", Design.Art.Sekundaer);
+        btnAbbrechen.Visible = false; btnAbbrechen.Anchor = AnchorStyles.Right;
+        btnAbbrechen.Click += (s, e) => { Sortierer.Abbrechen = true; btnAbbrechen.Enabled = false; lblDetail.Text = "breche ab…"; };
+        btnSortieren = Design.Knopf("Sortieren und kopieren", Design.Art.Primaer);
+        btnSortieren.Enabled = false; btnSortieren.Anchor = AnchorStyles.Right;
+        btnSortieren.Click += (s, e) => Kopieren();
+        fussTabelle.Controls.Add(statusBox, 0, 0); fussTabelle.Controls.Add(fortschritt, 1, 0);
+        fussTabelle.Controls.Add(btnAbbrechen, 2, 0); fussTabelle.Controls.Add(btnSortieren, 3, 0);
+        fuss.Controls.Add(fussTabelle);
+
+        // ---------- Inhalt ----------
+        var inhalt = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3, Padding = new Padding(20, 16, 20, 8), BackColor = Design.Hintergrund };
+        inhalt.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        inhalt.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        inhalt.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+
+        // Zeile 1: Quelle | Ziel
+        var oben = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, AutoSize = true, Margin = new Padding(0) };
+        oben.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 42));
+        oben.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 58));
+
+        // Karte 1: Quelle
+        var k1 = new Karte { Dock = DockStyle.Fill, Margin = new Padding(0, 0, 12, 12), Height = 196 };
+        var k1inhalt = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3, BackColor = Color.White };
+        k1inhalt.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        k1inhalt.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        k1inhalt.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        k1inhalt.Controls.Add(KopfZeile(1, "Download wählen", "OneDrive-ZIP oder entpackter Ordner"), 0, 0);
+        ablage = new Ablage { Dock = DockStyle.Fill, Margin = new Padding(0, 2, 0, 6) };
+        ablage.Click += (s, e) => ZipWaehlen();
+        k1inhalt.Controls.Add(ablage, 0, 1);
+        txtQuelle = new TextBox { Visible = false };
+        txtQuelle.TextChanged += (s, e) =>
         {
-            using (var d = new OpenFileDialog { Filter = "ZIP-Dateien (*.zip)|*.zip|Alle Dateien|*.*", Title = "TruckCom-Download wählen" })
+            if (string.IsNullOrEmpty(txtQuelle.Text)) { ablage.Haupttext = "ZIP-Datei hierher ziehen"; ablage.Nebentext = "oder unten auswählen"; }
+            else
             {
-                if (File.Exists(einst.LetzteQuelle)) d.InitialDirectory = Path.GetDirectoryName(einst.LetzteQuelle);
-                if (d.ShowDialog(this) == DialogResult.OK) QuelleLaden(d.FileName);
+                ablage.Haupttext = Path.GetFileName(txtQuelle.Text.TrimEnd('\\'));
+                string info = "";
+                try { if (File.Exists(txtQuelle.Text)) info = GroesseText(new FileInfo(txtQuelle.Text).Length) + "  ·  "; } catch { }
+                ablage.Nebentext = info + Path.GetDirectoryName(txtQuelle.Text.TrimEnd('\\'));
             }
+            ablage.Invalidate();
         };
+        var knoepfe1 = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, Margin = new Padding(0), BackColor = Color.White, WrapContents = false };
+        btnQuelleZip = Design.Knopf("ZIP-Datei wählen…");
+        btnQuelleOrdner = Design.Knopf("Ordner wählen…");
+        btnQuelleZip.Margin = new Padding(0, 3, 6, 0);
+        btnQuelleZip.Click += (s, e) => ZipWaehlen();
         btnQuelleOrdner.Click += (s, e) =>
         {
             using (var d = new FolderBrowserDialog { Description = "Entpackten Ordner mit den Paketen wählen" })
                 if (d.ShowDialog(this) == DialogResult.OK) QuelleLaden(d.SelectedPath);
         };
-        tq.Controls.Add(txtQuelle, 0, 0); tq.Controls.Add(btnQuelleZip, 1, 0); tq.Controls.Add(btnQuelleOrdner, 2, 0);
-        grpQuelle.Controls.Add(tq);
-        haupt.Controls.Add(grpQuelle, 0, 1);
+        knoepfe1.Controls.Add(btnQuelleZip); knoepfe1.Controls.Add(btnQuelleOrdner); knoepfe1.Controls.Add(txtQuelle);
+        k1inhalt.Controls.Add(knoepfe1, 0, 2);
+        k1.Controls.Add(k1inhalt);
 
-        // 2. Ziele
-        var grpZiel = Gruppe("2.  Zielordner (werden gespeichert)");
-        var tz = new TableLayoutPanel { Dock = DockStyle.Top, AutoSize = true, ColumnCount = 4 };
+        // Karte 2: Ziele
+        var k2 = new Karte { Dock = DockStyle.Fill, Margin = new Padding(0, 0, 0, 12), Height = 196 };
+        var k2inhalt = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3, BackColor = Color.White };
+        k2inhalt.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        k2inhalt.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        k2inhalt.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        k2inhalt.Controls.Add(KopfZeile(2, "Zielordner", "Hierhin werden die Pakete kopiert – wird gespeichert"), 0, 0);
+        var tz = new TableLayoutPanel { Dock = DockStyle.Top, AutoSize = true, ColumnCount = 4, BackColor = Color.White, Margin = new Padding(0) };
         tz.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         tz.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         tz.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         tz.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        txtBT = new TextBox { Dock = DockStyle.Fill, Text = einst.ZielBT };
-        txtWS = new TextBox { Dock = DockStyle.Fill, Text = einst.ZielWS };
-        btnOeffnenBT = new Button { Text = "Öffnen", AutoSize = true };
-        btnOeffnenWS = new Button { Text = "Öffnen", AutoSize = true };
+        txtBT = new TextBox { Text = einst.ZielBT };
+        txtWS = new TextBox { Text = einst.ZielWS };
+        btnOeffnenBT = Design.Knopf("Öffnen", Design.Art.Leise);
+        btnOeffnenWS = Design.Knopf("Öffnen", Design.Art.Leise);
         btnOeffnenBT.Click += (s, e) => OrdnerOeffnen(txtBT.Text);
         btnOeffnenWS.Click += (s, e) => OrdnerOeffnen(txtWS.Text);
-        ZielZeile(tz, 0, "TruckCom ToyotaBT:", txtBT, btnOeffnenBT);
-        ZielZeile(tz, 1, "TruckCom Warehouse Service:", txtWS, btnOeffnenWS);
-        var optionen = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, Margin = new Padding(0, 4, 0, 0) };
-        chkUnterordner = new CheckBox { Text = "Fahrzeug-Unterordner beibehalten (sonst alle ZIPs direkt in den Zielordner)", AutoSize = true, Checked = einst.Unterordner };
-        chkErsetzen = new CheckBox { Text = "Abweichende Dateien im Ziel ersetzen", AutoSize = true, Checked = einst.Ersetzen };
+        ZielZeile(tz, 0, "ToyotaBT", Design.Rot, txtBT, btnOeffnenBT);
+        ZielZeile(tz, 1, "Warehouse Service", Design.Blau, txtWS, btnOeffnenWS);
+        k2inhalt.Controls.Add(tz, 0, 1);
+        var optionen = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, Margin = new Padding(0, 6, 0, 0), BackColor = Color.White };
+        chkUnterordner = new CheckBox { Text = "Fahrzeug-Unterordner beibehalten", AutoSize = true, Checked = einst.Unterordner, ForeColor = Design.Text, Margin = new Padding(2, 3, 18, 3) };
+        chkErsetzen = new CheckBox { Text = "Abweichende Dateien im Ziel ersetzen", AutoSize = true, Checked = einst.Ersetzen, ForeColor = Design.Text, Margin = new Padding(2, 3, 3, 3) };
+        var tipp = new ToolTip();
+        tipp.SetToolTip(chkUnterordner, "Aus: alle ZIPs direkt in den Zielordner (empfohlen).\nAn: je Fahrzeugtyp ein eigener Unterordner.");
+        tipp.SetToolTip(chkErsetzen, "Liegt im Ziel schon eine Datei mit gleichem Namen, aber anderem Inhalt, wird sie überschrieben.");
         optionen.Controls.Add(chkUnterordner); optionen.Controls.Add(chkErsetzen);
-        var zielBox = new TableLayoutPanel { Dock = DockStyle.Top, AutoSize = true, ColumnCount = 1 };
-        zielBox.Controls.Add(tz); zielBox.Controls.Add(optionen);
-        grpZiel.Controls.Add(zielBox);
-        haupt.Controls.Add(grpZiel, 0, 2);
+        k2inhalt.Controls.Add(optionen, 0, 2);
+        k2.Controls.Add(k2inhalt);
 
-        // Zusammenfassung
-        lblZusammenfassung = new Label { AutoSize = true, Font = new Font(Font, FontStyle.Bold), Margin = new Padding(3, 8, 3, 4), Text = "Noch keine Datei geladen." };
-        haupt.Controls.Add(lblZusammenfassung, 0, 3);
+        oben.Controls.Add(k1, 0, 0); oben.Controls.Add(k2, 1, 0);
+        inhalt.Controls.Add(oben, 0, 0);
 
-        // Manuelle Zuordnung für Pakete, die nicht automatisch erkannt werden
-        zuordnenLeiste = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, Visible = false, Margin = new Padding(0, 0, 0, 4), WrapContents = true };
-        var lblZ = new Label { AutoSize = true, Text = "Markierte Pakete zuordnen:", Margin = new Padding(3, 8, 6, 3) };
-        var bAlle = new Button { Text = "Alle unbekannten markieren", AutoSize = true };
-        var bBT = new Button { Text = "→ TruckCom ToyotaBT", AutoSize = true, ForeColor = Rot };
-        var bWS = new Button { Text = "→ TruckCom Warehouse Service", AutoSize = true, ForeColor = Color.FromArgb(0, 90, 170) };
-        var bWeg = new Button { Text = "Zuordnung aufheben", AutoSize = true };
-        var hinweis = new Label { AutoSize = true, ForeColor = SystemColors.GrayText, Margin = new Padding(8, 8, 3, 3),
-            Text = "Wird je Ordner gemerkt und beim nächsten Download automatisch angewendet." };
+        // Zeile 2: Kennzahlen
+        var kacheln = new TableLayoutPanel { Dock = DockStyle.Top, Height = 74, ColumnCount = 4, RowCount = 1, Margin = new Padding(0, 0, 0, 12) };
+        for (int i = 0; i < 4; i++) kacheln.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 25));
+        kGesamt = new Kachel { Dock = DockStyle.Fill, Bezeichnung = "Gefunden", Farbe = Design.Text };
+        kBT = new Kachel { Dock = DockStyle.Fill, Bezeichnung = "TruckCom ToyotaBT", Farbe = Design.Rot };
+        kWS = new Kachel { Dock = DockStyle.Fill, Bezeichnung = "TruckCom Warehouse Service", Farbe = Design.Blau };
+        kUnbekannt = new Kachel { Dock = DockStyle.Fill, Bezeichnung = "Nicht zugeordnet", Farbe = Design.Grau, Margin = new Padding(0) };
+        kacheln.Controls.Add(kGesamt, 0, 0); kacheln.Controls.Add(kBT, 1, 0); kacheln.Controls.Add(kWS, 2, 0); kacheln.Controls.Add(kUnbekannt, 3, 0);
+        inhalt.Controls.Add(kacheln, 0, 1);
+
+        // Zeile 3: Liste
+        var k3 = new Karte { Dock = DockStyle.Fill, Margin = new Padding(0), Padding = new Padding(1) };
+        var k3inhalt = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3, BackColor = Color.White };
+        k3inhalt.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        k3inhalt.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        k3inhalt.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        var listenKopf = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Top, Padding = new Padding(17, 12, 17, 4), BackColor = Color.White, WrapContents = false };
+        var lt = Design.Titel("Pakete"); lt.Margin = new Padding(0, 0, 12, 0);
+        lblZusammenfassung = new Label { AutoSize = true, Text = "Noch keine Datei geladen.", ForeColor = Design.Grau, Font = Design.Schrift(9.5f), Margin = new Padding(0, 3, 0, 0) };
+        listenKopf.Controls.Add(lt); listenKopf.Controls.Add(lblZusammenfassung);
+        k3inhalt.Controls.Add(listenKopf, 0, 0);
+
+        zuordnenLeiste = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, Visible = false, Padding = new Padding(14, 2, 14, 8), BackColor = Color.White, WrapContents = true };
+        var lblZ = new Label { AutoSize = true, Text = "Markierte zuordnen:", ForeColor = Design.Grau, Margin = new Padding(3, 9, 4, 3) };
+        var bAlle = Design.Knopf("Alle nicht zugeordneten markieren", Design.Art.Leise);
+        var bBT = Design.Knopf("→ ToyotaBT"); bBT.ForeColor = Design.Rot;
+        var bWS = Design.Knopf("→ Warehouse Service"); bWS.ForeColor = Design.Blau;
+        var bWeg = Design.Knopf("Zuordnung aufheben");
+        tipp.SetToolTip(bBT, "Wird je Ordner gemerkt und beim nächsten Download automatisch angewendet.");
+        tipp.SetToolTip(bWS, "Wird je Ordner gemerkt und beim nächsten Download automatisch angewendet.");
         bAlle.Click += (s, e) => AlleUnbekanntenMarkieren();
         bBT.Click += (s, e) => MarkierteZuordnen(PaketTyp.ToyotaBT);
         bWS.Click += (s, e) => MarkierteZuordnen(PaketTyp.WarehouseService);
         bWeg.Click += (s, e) => MarkierteZuordnen(PaketTyp.Unbekannt);
-        zuordnenLeiste.Controls.AddRange(new Control[] { lblZ, bAlle, bBT, bWS, bWeg, hinweis });
-        haupt.Controls.Add(zuordnenLeiste, 0, 4);
+        zuordnenLeiste.Controls.AddRange(new Control[] { lblZ, bBT, bWS, bWeg, bAlle });
+        k3inhalt.Controls.Add(zuordnenLeiste, 0, 1);
 
-        // Liste
         grid = new DataGridView
         {
             Dock = DockStyle.Fill, ReadOnly = true, AllowUserToAddRows = false, AllowUserToDeleteRows = false,
             RowHeadersVisible = false, SelectionMode = DataGridViewSelectionMode.FullRowSelect,
-            AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill, BackgroundColor = SystemColors.Window,
-            BorderStyle = BorderStyle.FixedSingle
+            AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill, Margin = new Padding(1, 0, 1, 1)
         };
-        grid.Columns.Add("paket", "Paket"); grid.Columns[0].FillWeight = 18;
-        grid.Columns.Add("ziel", "Gehört zu"); grid.Columns[1].FillWeight = 22;
-        grid.Columns.Add("herkunft", "Ordner in der Quelle"); grid.Columns[2].FillWeight = 45;
-        grid.Columns.Add("status", "Status"); grid.Columns[3].FillWeight = 30;
+        Design.TabelleGestalten(grid);
+        grid.Columns.Add("paket", "PAKET"); grid.Columns[0].FillWeight = 20;
+        grid.Columns.Add("ziel", "GEHÖRT ZU"); grid.Columns[1].FillWeight = 22;
+        grid.Columns.Add("herkunft", "ORDNER IN DER QUELLE"); grid.Columns[2].FillWeight = 40;
+        grid.Columns.Add("status", "STATUS"); grid.Columns[3].FillWeight = 26;
+        grid.Columns[2].DefaultCellStyle.ForeColor = Design.Grau;
+        grid.Columns[0].DefaultCellStyle.Font = Design.Schrift(9.5f, FontStyle.Bold);
+        grid.CellPainting += ZelleZeichnen;
+        grid.CellToolTipTextNeeded += (s, e) =>
+        {
+            if (e.RowIndex < 0) return;
+            var p = grid.Rows[e.RowIndex].Tag as Paket;
+            if (p == null) return;
+            if (e.ColumnIndex == 2) e.ToolTipText = p.Herkunft;
+            if (e.ColumnIndex == 3 && !string.IsNullOrEmpty(p.Status)) e.ToolTipText = p.Status;
+            if (e.ColumnIndex == 1) e.ToolTipText = p.Grund == "Inhalt" ? "Am Inhalt des Pakets erkannt" : p.Grund == "Ordnername" ? "Am Ordnernamen erkannt" : (p.Grund == "manuell" || p.Grund == "gemerkt") ? "Von Hand zugeordnet" : "Nicht erkannt – bitte zuordnen";
+        };
         var menue = new ContextMenuStrip();
         menue.Items.Add("Zu TruckCom ToyotaBT", null, (s, e) => MarkierteZuordnen(PaketTyp.ToyotaBT));
         menue.Items.Add("Zu TruckCom Warehouse Service", null, (s, e) => MarkierteZuordnen(PaketTyp.WarehouseService));
@@ -174,58 +256,151 @@ class MainForm : Form
             if (e.Button == MouseButtons.Right && e.RowIndex >= 0 && !grid.Rows[e.RowIndex].Selected)
             { grid.ClearSelection(); grid.Rows[e.RowIndex].Selected = true; }
         };
-        haupt.Controls.Add(grid, 0, 5);
+        k3inhalt.Controls.Add(grid, 0, 2);
+        k3.Controls.Add(k3inhalt);
+        inhalt.Controls.Add(k3, 0, 2);
 
-        // Unten
-        var unten = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 4, Margin = new Padding(0, 8, 0, 0) };
-        unten.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        unten.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 220));
-        unten.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        unten.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        var statusBox = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, AutoSize = true, Anchor = AnchorStyles.Left, WrapContents = false, Margin = new Padding(0) };
-        lblStatus = new Label { AutoSize = true, Text = "" };
-        lblDetail = new Label { AutoSize = true, Text = "", ForeColor = SystemColors.GrayText };
-        statusBox.Controls.Add(lblStatus); statusBox.Controls.Add(lblDetail);
-        btnAbbrechen = new Button { Text = "Abbrechen", AutoSize = true, Visible = false, Padding = new Padding(6, 4, 6, 4) };
-        btnAbbrechen.Click += (s, e) => { Sortierer.Abbrechen = true; btnAbbrechen.Enabled = false; lblDetail.Text = "breche ab…"; };
-        fortschritt = new ProgressBar { Dock = DockStyle.Fill, Visible = false };
-        btnSortieren = new Button
-        {
-            Text = "3.  Sortieren und kopieren", AutoSize = true, Enabled = false, Padding = new Padding(10, 4, 10, 4),
-            BackColor = Rot, ForeColor = Color.White, FlatStyle = FlatStyle.Flat, Font = new Font(Font, FontStyle.Bold)
-        };
-        btnSortieren.FlatAppearance.BorderSize = 0;
-        btnSortieren.Click += (s, e) => Kopieren();
-        unten.Controls.Add(statusBox, 0, 0); unten.Controls.Add(fortschritt, 1, 0); unten.Controls.Add(btnAbbrechen, 2, 0); unten.Controls.Add(btnSortieren, 3, 0);
-        haupt.Controls.Add(unten, 0, 6);
+        Controls.Add(inhalt);
+        Controls.Add(fuss);
+        Controls.Add(updateLeiste);
+        Controls.Add(kopf);
+
+        KachelnAktualisieren();
+        ZiehenEinrichten(this);
     }
 
-    static GroupBox Gruppe(string titel)
+    Control KopfZeile(int nr, string titel, string untertitel)
     {
-        return new GroupBox { Text = titel, Dock = DockStyle.Top, AutoSize = true, Padding = new Padding(8, 6, 8, 8), Margin = new Padding(0, 0, 0, 6) };
-    }
-
-    static TableLayoutPanel Zeile(int spalten)
-    {
-        var t = new TableLayoutPanel { Dock = DockStyle.Top, AutoSize = true, ColumnCount = spalten };
+        var t = new TableLayoutPanel { AutoSize = true, Dock = DockStyle.Top, ColumnCount = 2, RowCount = 2, BackColor = Color.White, Margin = new Padding(0, 0, 0, 6) };
+        t.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         t.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        for (int i = 1; i < spalten; i++) t.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        var s = Design.Schritt(nr);
+        t.Controls.Add(s, 0, 0); t.SetRowSpan(s, 2);
+        var tt = Design.Titel(titel); tt.Margin = new Padding(0, 0, 0, 0);
+        var ut = Design.Untertitel(untertitel); ut.Margin = new Padding(0, 0, 0, 2);
+        t.Controls.Add(tt, 1, 0); t.Controls.Add(ut, 1, 1);
         return t;
     }
 
-    void ZielZeile(TableLayoutPanel t, int zeile, string text, TextBox box, Button oeffnen)
+    void ZielZeile(TableLayoutPanel t, int zeile, string text, Color farbe, TextBox box, Button oeffnen)
     {
-        var lbl = new Label { Text = text, AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(3, 7, 8, 3) };
-        var waehlen = new Button { Text = "Ändern…", AutoSize = true };
+        var lbl = new Label { Text = text, AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(0, 8, 10, 3), Font = Design.Schrift(9.5f, FontStyle.Bold), ForeColor = farbe };
+        var feld = Design.Feld(box);
+        box.Leave += (s, e) => EinstellungenUebernehmen();
+        var waehlen = Design.Knopf("Ändern…");
         waehlen.Click += (s, e) =>
         {
-            using (var d = new FolderBrowserDialog { Description = "Zielordner für " + text.TrimEnd(':'), ShowNewFolderButton = true })
+            using (var d = new FolderBrowserDialog { Description = "Zielordner für TruckCom " + text, ShowNewFolderButton = true })
             {
                 if (Directory.Exists(box.Text)) d.SelectedPath = box.Text;
                 if (d.ShowDialog(this) == DialogResult.OK) { box.Text = d.SelectedPath; EinstellungenUebernehmen(); }
             }
         };
-        t.Controls.Add(lbl, 0, zeile); t.Controls.Add(box, 1, zeile); t.Controls.Add(waehlen, 2, zeile); t.Controls.Add(oeffnen, 3, zeile);
+        t.Controls.Add(lbl, 0, zeile); t.Controls.Add(feld, 1, zeile); t.Controls.Add(waehlen, 2, zeile); t.Controls.Add(oeffnen, 3, zeile);
+    }
+
+    void ZipWaehlen()
+    {
+        if (beschaeftigt) return;
+        using (var d = new OpenFileDialog { Filter = "ZIP-Dateien (*.zip)|*.zip|Alle Dateien|*.*", Title = "TruckCom-Download wählen" })
+        {
+            try { if (File.Exists(einst.LetzteQuelle)) d.InitialDirectory = Path.GetDirectoryName(einst.LetzteQuelle); } catch { }
+            if (d.ShowDialog(this) == DialogResult.OK) QuelleLaden(d.FileName);
+        }
+    }
+
+    // Ziehen & Ablegen überall im Fenster
+    void ZiehenEinrichten(Control c)
+    {
+        c.AllowDrop = true;
+        c.DragEnter += (s, e) =>
+        {
+            if (!beschaeftigt && e.Data.GetDataPresent(DataFormats.FileDrop)) { e.Effect = DragDropEffects.Copy; ablage.Aktiv = true; ablage.Invalidate(); }
+        };
+        c.DragLeave += (s, e) => { ablage.Aktiv = false; ablage.Invalidate(); };
+        c.DragDrop += (s, e) =>
+        {
+            ablage.Aktiv = false; ablage.Invalidate();
+            var f = (string[])e.Data.GetData(DataFormats.FileDrop);
+            if (f != null && f.Length > 0) QuelleLaden(f[0]);
+        };
+        foreach (Control k in c.Controls) ZiehenEinrichten(k);
+    }
+
+    static string GroesseText(long b)
+    {
+        if (b >= 1L << 30) return (b / (double)(1L << 30)).ToString("0.0") + " GB";
+        if (b >= 1L << 20) return (b / (double)(1L << 20)).ToString("0") + " MB";
+        return (b / 1024.0).ToString("0") + " KB";
+    }
+
+    void KachelnAktualisieren()
+    {
+        if (pakete.Count == 0)
+        {
+            kGesamt.Setzen("–", "Pakete"); kBT.Setzen("–", ""); kWS.Setzen("–", ""); kUnbekannt.Setzen("–", "");
+            kUnbekannt.Farbe = Design.Grau; kUnbekannt.Invalidate();
+            return;
+        }
+        int bt = pakete.Count(p => p.Typ == PaketTyp.ToyotaBT);
+        int ws = pakete.Count(p => p.Typ == PaketTyp.WarehouseService);
+        int un = pakete.Count(p => p.Typ == PaketTyp.Unbekannt);
+        int eind = pakete.Select(p => p.Name.ToLowerInvariant()).Distinct().Count();
+        int btE = pakete.Where(p => p.Typ == PaketTyp.ToyotaBT).Select(p => p.Name.ToLowerInvariant()).Distinct().Count();
+        int wsE = pakete.Where(p => p.Typ == PaketTyp.WarehouseService).Select(p => p.Name.ToLowerInvariant()).Distinct().Count();
+        kGesamt.Setzen(pakete.Count.ToString(), "Pakete, " + eind + " verschiedene");
+        kBT.Setzen(btE.ToString(), "verschiedene" + (bt > btE ? " (" + bt + " insgesamt)" : ""));
+        kWS.Setzen(wsE.ToString(), "verschiedene" + (ws > wsE ? " (" + ws + " insgesamt)" : ""));
+        kUnbekannt.Setzen(un.ToString(), un > 0 ? "bitte zuordnen" : "alles zugeordnet");
+        kUnbekannt.Farbe = un > 0 ? Design.Orange : Design.Gruen; kUnbekannt.Invalidate();
+    }
+
+    // Farbige Etiketten für "Gehört zu" und "Status"
+    void ZelleZeichnen(object sender, DataGridViewCellPaintingEventArgs e)
+    {
+        if (e.RowIndex < 0 || (e.ColumnIndex != 1 && e.ColumnIndex != 3)) return;
+        var p = grid.Rows[e.RowIndex].Tag as Paket;
+        if (p == null) return;
+        bool markiert = (e.State & DataGridViewElementStates.Selected) != 0;
+        using (var hg = new SolidBrush(markiert ? e.CellStyle.SelectionBackColor : e.CellStyle.BackColor))
+            e.Graphics.FillRectangle(hg, e.CellBounds);
+        using (var linie = new Pen(grid.GridColor))
+            e.Graphics.DrawLine(linie, e.CellBounds.Left, e.CellBounds.Bottom - 1, e.CellBounds.Right, e.CellBounds.Bottom - 1);
+        using (var f = Design.Schrift(8.75f, FontStyle.Bold))
+        {
+            if (e.ColumnIndex == 1)
+            {
+                string t; Color vorne, hinten;
+                if (p.Typ == PaketTyp.ToyotaBT) { t = "ToyotaBT"; vorne = Design.Rot; hinten = Design.RotHell; }
+                else if (p.Typ == PaketTyp.WarehouseService) { t = "Warehouse Service"; vorne = Design.Blau; hinten = Design.BlauHell; }
+                else { t = "nicht zugeordnet"; vorne = Design.Orange; hinten = Design.OrangeHell; }
+                if (p.Typ != PaketTyp.Unbekannt && (p.Grund == "manuell" || p.Grund == "gemerkt")) t += "  ✋";
+                Design.Pille(e.Graphics, e.CellBounds, t, vorne, hinten, f);
+            }
+            else
+            {
+                string st = p.Status ?? "";
+                if (st.Length > 0)
+                {
+                    Color vorne = Design.Grau, hinten = Design.GrauHell;
+                    if (st == "kopiert" || st == "ersetzt") { vorne = Design.Gruen; hinten = Design.GruenHell; }
+                    else if (st.StartsWith("Achtung") || st.StartsWith("KONFLIKT") || st.StartsWith("Fehler") || st.Contains("nicht ersetzt") || st.StartsWith("kein Zielordner") || st.StartsWith("nicht kopiert"))
+                    { vorne = Design.Orange; hinten = Design.OrangeHell; }
+                    Design.Pille(e.Graphics, e.CellBounds, KurzStatus(st), vorne, hinten, f);
+                }
+            }
+        }
+        e.Handled = true;
+    }
+
+    static string KurzStatus(string s)
+    {
+        if (s.StartsWith("doppelt")) return "doppelt (1× kopiert)";
+        if (s.StartsWith("KONFLIKT")) return "Konflikt: anderer Inhalt";
+        if (s.StartsWith("im Ziel mit anderem")) return "im Ziel abweichend";
+        if (s.StartsWith("Achtung")) return "Achtung: Ordner passt nicht";
+        if (s.StartsWith("nicht kopiert")) return "nicht kopiert";
+        return s;
     }
 
     void EinstellungenUebernehmen()
@@ -247,6 +422,8 @@ class MainForm : Form
         grid.Rows.Clear(); pakete.Clear();
         btnSortieren.Enabled = false;
         lblZusammenfassung.Text = "Lese ein…";
+        KachelnAktualisieren();
+        zuordnenLeiste.Visible = false;
         SetzeBeschaeftigt(true, 0);
 
         var t = new Thread(() =>
@@ -313,6 +490,7 @@ class MainForm : Form
         grid.ResumeLayout();
 
         zuordnenLeiste.Visible = pakete.Count > 0;
+        KachelnAktualisieren();
         int bt = pakete.Count(p => p.Typ == PaketTyp.ToyotaBT);
         int ws = pakete.Count(p => p.Typ == PaketTyp.WarehouseService);
         int un = pakete.Count(p => p.Typ == PaketTyp.Unbekannt);
@@ -325,9 +503,10 @@ class MainForm : Form
             lblStatus.Text = "";
             return;
         }
-        lblZusammenfassung.Text = string.Format("Gefunden: {0} Pakete   →   ToyotaBT: {1} ({2} verschiedene)   |   Warehouse Service: {3} ({4} verschiedene){5}",
-            pakete.Count, bt, btEind, ws, wsEind, un > 0 ? "   |   Unbekannt: " + un : "");
-        lblStatus.Text = chkUnterordner.Checked ? "" : "Doppelte Pakete (gleicher Name und Inhalt) werden nur einmal kopiert.";
+        lblZusammenfassung.Text = un > 0
+            ? un + " Pakete konnten nicht automatisch zugeordnet werden – markieren und oben zuordnen."
+            : "Alle Pakete sind zugeordnet. Doppelte werden nur einmal kopiert.";
+        if (!beschaeftigt) lblStatus.Text = "Bereit zum Kopieren: " + (btEind + wsEind) + " Pakete.";
         btnSortieren.Enabled = bt + ws > 0;
     }
 
@@ -382,16 +561,7 @@ class MainForm : Form
 
     void Faerben(DataGridViewRow r, Paket p)
     {
-        if (p.Typ == PaketTyp.Unbekannt) r.DefaultCellStyle.BackColor = Color.FromArgb(255, 230, 230);
-        else if (p.Typ == PaketTyp.WarehouseService) r.Cells[1].Style.ForeColor = Color.FromArgb(0, 90, 170);
-        else r.Cells[1].Style.ForeColor = Rot;
-        string s = p.Status ?? "";
-        if (s.StartsWith("Achtung") || s.StartsWith("KONFLIKT") || s.StartsWith("Fehler") || s.Contains("nicht ersetzt") || s.StartsWith("kein Zielordner"))
-            r.Cells[3].Style.ForeColor = Color.DarkOrange;
-        else if (s == "kopiert" || s == "ersetzt")
-            r.Cells[3].Style.ForeColor = Color.ForestGreen;
-        else
-            r.Cells[3].Style.ForeColor = SystemColors.GrayText;
+        // Etiketten werden in ZelleZeichnen gemalt
     }
 
     // ---------------- Kopieren ----------------
