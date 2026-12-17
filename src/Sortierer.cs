@@ -297,6 +297,14 @@ public static class Sortierer
         }
     }
 
+    // Eine einzelne Datei als Paket aufnehmen (z. B. Einzeldownload von der Toyota-Seite in unbekanntem Format)
+    public static Paket DateiAlsPaket(string pfad, string ordner)
+    {
+        var typ = AusOrdnername(ordner);
+        return NeuesPaket(Path.GetFileName(pfad), ordner, typ, typ == PaketTyp.Unbekannt ? "nicht erkannt" : "Ordnername",
+                          HashDatei(pfad), new FileInfo(pfad).Length, delegate { return File.OpenRead(pfad); });
+    }
+
     public static PaketTyp AusOrdnername(string ordner)
     {
         string o = (ordner ?? "").ToLowerInvariant();

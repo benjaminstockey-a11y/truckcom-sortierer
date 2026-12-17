@@ -51,6 +51,14 @@ class MainForm : Form
         updateTimer = new System.Windows.Forms.Timer { Interval = 6 * 60 * 60 * 1000 };
         updateTimer.Tick += (s, e) => UpdateImHintergrund();
         updateTimer.Start();
+        toyotaTimer = new System.Windows.Forms.Timer { Interval = 30 * 60 * 1000 };
+        toyotaTimer.Tick += (s, e) => ToyotaTaeglich();
+        toyotaTimer.Start();
+        var ersteRunde = new System.Windows.Forms.Timer { Interval = 20000 };
+        ersteRunde.Tick += (s, e) => { ersteRunde.Stop(); ToyotaTaeglich(); };
+        ersteRunde.Start();
+        dlTimer = new System.Windows.Forms.Timer { Interval = 6000 };
+        dlTimer.Tick += (s, e) => DownloadNaechster();
         if (startVersteckt) UpdateImHintergrund();
 
         Shown += (s, e) =>
@@ -135,7 +143,8 @@ class MainForm : Form
         fuss.Controls.Add(fussTabelle);
 
         // ---------- Inhalt ----------
-        var inhalt = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3, Padding = new Padding(20, 16, 20, 8), BackColor = Design.Hintergrund };
+        var inhalt = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 4, Padding = new Padding(20, 16, 20, 8), BackColor = Design.Hintergrund };
+        inhalt.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         inhalt.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         inhalt.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         inhalt.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
@@ -146,7 +155,7 @@ class MainForm : Form
         oben.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 58));
 
         // Karte 1: Quelle
-        var k1 = new Karte { Dock = DockStyle.Fill, Margin = new Padding(0, 0, 12, 12), Height = 196 };
+        var k1 = new Karte { Dock = DockStyle.Fill, Margin = new Padding(0, 0, 12, 12), Height = 218 };
         var k1inhalt = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3, BackColor = Color.White };
         k1inhalt.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         k1inhalt.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
@@ -183,7 +192,7 @@ class MainForm : Form
         k1.Controls.Add(k1inhalt);
 
         // Karte 2: Ziele
-        var k2 = new Karte { Dock = DockStyle.Fill, Margin = new Padding(0, 0, 0, 12), Height = 196 };
+        var k2 = new Karte { Dock = DockStyle.Fill, Margin = new Padding(0, 0, 0, 12), Height = 218 };
         var k2inhalt = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3, BackColor = Color.White };
         k2inhalt.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         k2inhalt.RowStyles.Add(new RowStyle(SizeType.AutoSize));
@@ -227,7 +236,8 @@ class MainForm : Form
         kWS = new Kachel { Dock = DockStyle.Fill, Bezeichnung = "TruckCom Warehouse Service", Farbe = Design.Blau };
         kUnbekannt = new Kachel { Dock = DockStyle.Fill, Bezeichnung = "Nicht zugeordnet", Farbe = Design.Grau, Margin = new Padding(0) };
         kacheln.Controls.Add(kGesamt, 0, 0); kacheln.Controls.Add(kBT, 1, 0); kacheln.Controls.Add(kWS, 2, 0); kacheln.Controls.Add(kUnbekannt, 3, 0);
-        inhalt.Controls.Add(kacheln, 0, 1);
+        inhalt.Controls.Add(ToyotaLeisteBauen(tipp), 0, 1);
+        inhalt.Controls.Add(kacheln, 0, 2);
 
         // Zeile 3: Liste
         var k3 = new Karte { Dock = DockStyle.Fill, Margin = new Padding(0), Padding = new Padding(1) };
@@ -291,7 +301,7 @@ class MainForm : Form
         };
         k3inhalt.Controls.Add(grid, 0, 2);
         k3.Controls.Add(k3inhalt);
-        inhalt.Controls.Add(k3, 0, 2);
+        inhalt.Controls.Add(k3, 0, 3);
 
         Controls.Add(inhalt);
         Controls.Add(fuss);
@@ -766,7 +776,11 @@ class MainForm : Form
         m.Items.Add("Beenden", null, (s, e) => { beenden = true; Close(); });
         tray.ContextMenuStrip = m;
         tray.DoubleClick += (s, e) => Anzeigen();
-        tray.BalloonTipClicked += (s, e) => Anzeigen();
+        tray.BalloonTipClicked += (s, e) =>
+        {
+            Anzeigen();
+            if (anmeldungNoetig) { anmeldungNoetig = false; ToyotaPruefen(true, true); }
+        };
     }
 
     void Anzeigen()
@@ -832,24 +846,51 @@ class MainForm : Form
         lblStatus.Text = "Neuer Download erkannt: " + Path.GetFileName(pfad);
         var t = new Thread(() =>
         {
-            bool paketeDrin = DownloadWaechter.EnthaeltPakete(pfad);
+            bool paketeDrin = DownloadWaechter.EnthaeltPakete(pfad) || erwartet.ContainsKey(ToyotaListe.OhneZaehler(Path.GetFileName(pfad)));
             BeginInvoke((Action)(() =>
             {
                 if (!paketeDrin) { Verarbeitet.Merken(pfad); autoLaeuft = false; lblStatus.Text = "Bereit. Neue Downloads werden automatisch sortiert."; AutoWeiter(); return; }
                 if (beschaeftigt) { autoWarteschlange.Enqueue(pfad); autoLaeuft = false; return; } // läuft gerade etwas anderes -> danach
-                Melden("Neuer TruckCom-Download", Path.GetFileName(pfad) + " wird sortiert…", ToolTipIcon.Info);
+                SpEintrag erw = null;
+                string kurz = ToyotaListe.OhneZaehler(Path.GetFileName(pfad)).ToLowerInvariant();
+                bool ausToyota = erwartet.TryGetValue(kurz, out erw);
+                if (!ausToyota) Melden("Neuer TruckCom-Download", Path.GetFileName(pfad) + " wird sortiert…", ToolTipIcon.Info);
                 QuelleLaden(pfad, () =>
                 {
+                    if (ausToyota)
+                    {
+                        if (pakete.Count == 0) { try { pakete.Add(Sortierer.DateiAlsPaket(pfad, erw.Ordner)); } catch { } }
+                        // Einzelpaket von der Toyota-Seite: Toyota-Ordnerpfad als Herkunft (für Erkennung und gemerkte Zuordnungen)
+                        foreach (var p in pakete.Where(p => string.IsNullOrEmpty(p.Herkunft)))
+                        {
+                            p.Herkunft = erw.Ordner;
+                            if (p.Typ == PaketTyp.Unbekannt)
+                            {
+                                p.Typ = Sortierer.AusOrdnername(erw.Ordner);
+                                if (p.Typ != PaketTyp.Unbekannt) p.Grund = "Ordnername";
+                            }
+                        }
+                        Sortierer.RegelnAnwenden(pakete, einst.Regeln);
+                        ListeAnzeigen();
+                        ToyotaListe.AlsGeladenMerken(erw);
+                    }
                     int un = pakete.Count(p => p.Typ == PaketTyp.Unbekannt);
                     if (!pakete.Any(p => p.Typ != PaketTyp.Unbekannt))
                     {
+                        if (ausToyota) { batchUnbekannt += un; ErwartetErledigt(kurz); AutoFertig(pfad); return; }
                         Melden("Keine TruckCom-Pakete zugeordnet", Path.GetFileName(pfad) + ": " + un + " Pakete müssen von Hand zugeordnet werden.", ToolTipIcon.Warning);
                         AutoFertig(pfad);
                         return;
                     }
                     Kopieren(erg =>
                     {
-                        if (erg != null)
+                        if (ausToyota)
+                        {
+                            if (erg != null) { batchKopiert += erg.Kopiert + erg.Ersetzt; batchProbleme += erg.Konflikt + erg.Fehler; }
+                            batchUnbekannt += un;
+                            ErwartetErledigt(kurz);
+                        }
+                        else if (erg != null)
                         {
                             int bt = pakete.Count(p => p.Typ == PaketTyp.ToyotaBT && (p.Status == "kopiert" || p.Status == "ersetzt"));
                             int ws = pakete.Count(p => p.Typ == PaketTyp.WarehouseService && (p.Status == "kopiert" || p.Status == "ersetzt"));
@@ -879,5 +920,200 @@ class MainForm : Form
         try { Verarbeitet.Merken(pfad); } catch { }
         autoLaeuft = false;
         if (autoWarteschlange.Count > 0) BeginInvoke((Action)AutoWeiter);
+    }
+
+    // ---------------- Toyota-SharePoint: tägliche Prüfung und automatische Downloads ----------------
+
+    Label lblToyota;
+    Button btnToyotaPruefen;
+    bool toyotaLaeuft, anmeldungNoetig;
+    System.Windows.Forms.Timer toyotaTimer, dlTimer;
+    readonly Queue<SpEintrag> dlWarteschlange = new Queue<SpEintrag>();
+    readonly Dictionary<string, SpEintrag> erwartet = new Dictionary<string, SpEintrag>(StringComparer.OrdinalIgnoreCase);
+    int batchGesamt, batchKopiert, batchUnbekannt, batchProbleme;
+    DateTime batchLetzteAktivitaet;
+
+    Control ToyotaLeisteBauen(ToolTip tipp)
+    {
+        var k = new Karte { Dock = DockStyle.Top, AutoSize = true, Margin = new Padding(0, 0, 0, 12), Padding = new Padding(18, 10, 18, 10) };
+        var t = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 5, BackColor = Color.White };
+        t.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        t.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        t.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        t.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        t.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        var titel = new Label { Text = "Toyota-Seite", AutoSize = true, Font = Design.Schrift(10.5f, FontStyle.Bold), ForeColor = Design.Text, Anchor = AnchorStyles.Left, Margin = new Padding(0, 6, 14, 6) };
+        lblToyota = new Label { AutoSize = true, ForeColor = Design.Grau, Anchor = AnchorStyles.Left, Margin = new Padding(0, 7, 8, 6), Font = Design.Schrift(9.5f) };
+        var chkAuto = new CheckBox { Text = "Täglich automatisch", AutoSize = true, Checked = einst.ToyotaAuto, Anchor = AnchorStyles.Right, Margin = new Padding(6, 6, 10, 3) };
+        chkAuto.CheckedChanged += (s, e) => { einst.ToyotaAuto = chkAuto.Checked; einst.Speichern(); ToyotaStatusZeigen(); };
+        tipp.SetToolTip(chkAuto, "Einmal am Tag die Toyota-Liste aktualisieren und neue Pakete (Toyota WH und BT WH, ohne AGV) automatisch herunterladen und einsortieren.");
+        btnToyotaPruefen = Design.Knopf("Jetzt prüfen");
+        btnToyotaPruefen.Anchor = AnchorStyles.Right;
+        btnToyotaPruefen.Click += (s, e) => ToyotaPruefen(true, false);
+        var btnEinrichten = Design.Knopf("Liste einrichten…", Design.Art.Leise);
+        btnEinrichten.Anchor = AnchorStyles.Right;
+        btnEinrichten.Click += (s, e) => ToyotaEinrichten();
+        tipp.SetToolTip(btnEinrichten, "Die aus SharePoint exportierte Excel-Datei (mit Verbindung) auswählen.");
+        t.Controls.Add(titel, 0, 0); t.Controls.Add(lblToyota, 1, 0); t.Controls.Add(chkAuto, 2, 0); t.Controls.Add(btnToyotaPruefen, 3, 0); t.Controls.Add(btnEinrichten, 4, 0);
+        k.Controls.Add(t);
+        ToyotaStatusZeigen();
+        return k;
+    }
+
+    void ToyotaStatusZeigen()
+    {
+        if (lblToyota == null) return;
+        if (!ToyotaListe.Eingerichtet) { lblToyota.Text = "Noch nicht eingerichtet – „Liste einrichten…“ klicken."; lblToyota.ForeColor = Design.Orange; return; }
+        lblToyota.ForeColor = Design.Grau;
+        lblToyota.Text = einst.LetztePruefung == DateTime.MinValue
+            ? "Eingerichtet, noch nicht geprüft."
+            : "Zuletzt geprüft: " + (einst.LetztePruefung.Date == DateTime.Today ? "heute " : einst.LetztePruefung.ToString("dd.MM.yyyy ")) + einst.LetztePruefung.ToString("HH:mm")
+              + (string.IsNullOrEmpty(einst.LetztePruefungText) ? "" : "  ·  " + einst.LetztePruefungText);
+    }
+
+    void ToyotaEinrichten()
+    {
+        using (var d = new OpenFileDialog { Filter = "Excel-Dateien (*.xlsx)|*.xlsx", Title = "Aus SharePoint exportierte Excel-Datei wählen" })
+        {
+            if (d.ShowDialog(this) != DialogResult.OK) return;
+            try
+            {
+                ToyotaListe.Einrichten(d.FileName);
+                einst.LetztePruefung = DateTime.MinValue; einst.LetztePruefungText = ""; einst.Speichern();
+                ToyotaStatusZeigen();
+                if (MessageBox.Show(this, "Die Toyota-Liste ist eingerichtet.\n\nJetzt einmal prüfen, welche Pakete fehlen?", Text, MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes)
+                    ToyotaPruefen(true, false);
+            }
+            catch (Exception ex) { MessageBox.Show(this, ex.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Warning); }
+        }
+    }
+
+    void ToyotaTaeglich()
+    {
+        if (!einst.ToyotaAuto || !ToyotaListe.Eingerichtet || toyotaLaeuft) return;
+        if (einst.LetztePruefung.Date >= DateTime.Today) return;
+        if (beschaeftigt || autoLaeuft || erwartet.Count > 0) return;
+        ToyotaPruefen(false, false);
+    }
+
+    void ToyotaPruefen(bool vomBenutzer, bool sichtbar)
+    {
+        if (toyotaLaeuft) return;
+        if (!ToyotaListe.Eingerichtet) { if (vomBenutzer) ToyotaEinrichten(); return; }
+        toyotaLaeuft = true;
+        btnToyotaPruefen.Enabled = false;
+        lblToyota.ForeColor = Design.Grau;
+        lblToyota.Text = sichtbar ? "Excel ist geöffnet – bitte ggf. bei Toyota anmelden…" : "Prüfe Toyota-Liste über Excel…";
+        string zielBT = einst.ZielBT, zielWS = einst.ZielWS;
+        var t = new Thread(() =>
+        {
+            List<SpEintrag> fehlende = null; int gesamt = 0; Exception fehler = null;
+            try
+            {
+                var liste = ToyotaListe.Aktualisieren(sichtbar, sichtbar ? 600 : 180);
+                gesamt = liste.Count(ToyotaListe.ImBereich);
+                fehlende = ToyotaListe.Fehlende(liste, zielBT, zielWS);
+            }
+            catch (Exception ex) { fehler = ex; }
+            BeginInvoke((Action)(() =>
+            {
+                toyotaLaeuft = false;
+                btnToyotaPruefen.Enabled = true;
+                if (fehler != null)
+                {
+                    einst.LetztePruefungText = "Fehler: " + fehler.Message; einst.Speichern();
+                    lblToyota.Text = "Prüfung fehlgeschlagen: " + fehler.Message; lblToyota.ForeColor = Design.Orange;
+                    anmeldungNoetig = !sichtbar;
+                    if (vomBenutzer && Visible)
+                    {
+                        if (!sichtbar && MessageBox.Show(this, "Die Toyota-Liste konnte nicht aktualisiert werden:\n" + fehler.Message + "\n\nExcel sichtbar öffnen, damit du dich bei Toyota anmelden kannst?", Text, MessageBoxButtons.YesNo, MessageBoxIcon.Warning) == DialogResult.Yes)
+                        { anmeldungNoetig = false; ToyotaPruefen(true, true); }
+                    }
+                    else Melden("Toyota-Prüfung fehlgeschlagen", sichtbar ? fehler.Message : "Evtl. ist eine Anmeldung nötig – zum Wiederholen mit Anmeldung hier klicken.", ToolTipIcon.Warning);
+                    return;
+                }
+                einst.LetztePruefung = DateTime.Now;
+                einst.LetztePruefungText = fehlende.Count == 0 ? "alles aktuell (" + gesamt + " Pakete)" : fehlende.Count + " neue Pakete gefunden";
+                einst.Speichern();
+                ToyotaStatusZeigen();
+                if (fehlende.Count == 0)
+                {
+                    if (vomBenutzer) Melden("Toyota-Seite geprüft", "Keine neuen Pakete – alles aktuell.", ToolTipIcon.Info);
+                    return;
+                }
+                if (fehlende.Count > 25)
+                {
+                    // Sicherung: sehr viele fehlende Pakete nicht ungefragt laden
+                    Anzeigen();
+                    string bsp = string.Join("\n", fehlende.Take(8).Select(f => "  • " + f.Name + "   (" + f.Ordner + ")"));
+                    if (MessageBox.Show(this, fehlende.Count + " Pakete von der Toyota-Seite fehlen in deinen TruckCom-Ordnern, z. B.:\n\n" + bsp + "\n\nAlle jetzt über den Browser herunterladen?\n(Bitte nur im WLAN – das kann viele Daten sein.)",
+                            Text, MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
+                    {
+                        einst.LetztePruefungText = fehlende.Count + " fehlende Pakete nicht geladen"; einst.Speichern(); ToyotaStatusZeigen();
+                        return;
+                    }
+                }
+                DownloadsStarten(fehlende);
+            }));
+        });
+        t.IsBackground = true; t.Start();
+    }
+
+    void DownloadsStarten(List<SpEintrag> liste)
+    {
+        if (!waechter.Aktiv) waechter.Start(DownloadWaechter.DownloadsOrdner()); // Überwachung wird für die Downloads gebraucht
+        foreach (var e in liste)
+        {
+            if (erwartet.ContainsKey(e.Name)) continue;
+            dlWarteschlange.Enqueue(e);
+            erwartet[e.Name] = e;
+        }
+        batchGesamt = erwartet.Count; batchKopiert = 0; batchUnbekannt = 0; batchProbleme = 0;
+        batchLetzteAktivitaet = DateTime.Now;
+        Melden("Neue Toyota-Pakete", liste.Count + " neue Pakete werden heruntergeladen und einsortiert…", ToolTipIcon.Info);
+        lblToyota.Text = liste.Count + " neue Pakete werden heruntergeladen…";
+        DownloadNaechster();
+        dlTimer.Start();
+    }
+
+    // Öffnet alle paar Sekunden den nächsten Download-Link im Standardbrowser (dort ist die Toyota-Anmeldung).
+    void DownloadNaechster()
+    {
+        if (dlWarteschlange.Count > 0)
+        {
+            var e = dlWarteschlange.Dequeue();
+            try { Process.Start(e.Url + "?download=1"); } catch { }
+            batchLetzteAktivitaet = DateTime.Now;
+            lblToyota.Text = "Lade herunter: " + e.Name + "  (" + (batchGesamt - dlWarteschlange.Count) + " von " + batchGesamt + ")";
+            return;
+        }
+        // Alle Links geöffnet: auf ausbleibende Downloads prüfen
+        if (erwartet.Count > 0 && (DateTime.Now - batchLetzteAktivitaet).TotalMinutes > 15)
+        {
+            Melden("Toyota-Downloads unvollständig", erwartet.Count + " Downloads sind nicht angekommen. Bist du im Browser bei Toyota angemeldet? Sie werden bei der nächsten Prüfung erneut versucht.", ToolTipIcon.Warning);
+            erwartet.Clear();
+            BatchAbschliessen();
+        }
+        if (erwartet.Count == 0) dlTimer.Stop();
+    }
+
+    void ErwartetErledigt(string name)
+    {
+        var schluessel = erwartet.Keys.FirstOrDefault(k => string.Equals(k, name, StringComparison.OrdinalIgnoreCase));
+        if (schluessel != null) erwartet.Remove(schluessel);
+        batchLetzteAktivitaet = DateTime.Now;
+        if (erwartet.Count == 0 && dlWarteschlange.Count == 0) BatchAbschliessen();
+        else lblToyota.Text = "Einsortiert: " + (batchGesamt - erwartet.Count) + " von " + batchGesamt;
+    }
+
+    void BatchAbschliessen()
+    {
+        dlTimer.Stop();
+        string text = batchKopiert + " neue Pakete von der Toyota-Seite einsortiert.";
+        if (batchUnbekannt > 0) text += "\n" + batchUnbekannt + " nicht zugeordnet – zum Zuordnen hier klicken.";
+        if (batchProbleme > 0) text += "\n" + batchProbleme + " Probleme – zum Ansehen hier klicken.";
+        Melden("Toyota-Pakete aktualisiert", text, batchUnbekannt + batchProbleme > 0 ? ToolTipIcon.Warning : ToolTipIcon.Info);
+        einst.LetztePruefungText = batchKopiert + " neue Pakete einsortiert"; einst.Speichern();
+        ToyotaStatusZeigen();
     }
 }

@@ -97,6 +97,9 @@ class Einstellungen
     public bool Ersetzen = false;
     public bool Adminkanal = false;
     public bool Ueberwachen = true;
+    public bool ToyotaAuto = true;
+    public DateTime LetztePruefung = DateTime.MinValue;
+    public string LetztePruefungText = "";
     public bool HinweisHintergrundGezeigt = false;
     // Gemerkte Zuordnungen: Ordner in der Quelle -> Typ (für Pakete, die nicht am Inhalt erkennbar sind)
     public Dictionary<string, PaketTyp> Regeln = new Dictionary<string, PaketTyp>(StringComparer.OrdinalIgnoreCase);
@@ -127,6 +130,9 @@ class Einstellungen
                         case "Ersetzen": e.Ersetzen = v == "1"; break;
                         case "Adminkanal": e.Adminkanal = v == "1"; break;
                         case "Ueberwachen": e.Ueberwachen = v == "1"; break;
+                        case "ToyotaAuto": e.ToyotaAuto = v == "1"; break;
+                        case "LetztePruefung": { long t; if (long.TryParse(v, out t)) e.LetztePruefung = new DateTime(t); break; }
+                        case "LetztePruefungText": e.LetztePruefungText = v; break;
                         case "HinweisHintergrund": e.HinweisHintergrundGezeigt = v == "1"; break;
                         case "Regel":
                             {
@@ -157,6 +163,9 @@ class Einstellungen
                 "Unterordner=" + (Unterordner ? "1" : "0"), "Ersetzen=" + (Ersetzen ? "1" : "0"),
                 "Adminkanal=" + (Adminkanal ? "1" : "0"),
                 "Ueberwachen=" + (Ueberwachen ? "1" : "0"),
+                "ToyotaAuto=" + (ToyotaAuto ? "1" : "0"),
+                "LetztePruefung=" + LetztePruefung.Ticks,
+                "LetztePruefungText=" + LetztePruefungText,
                 "HinweisHintergrund=" + (HinweisHintergrundGezeigt ? "1" : "0") };
             foreach (var r in Regeln)
                 zeilen.Add("Regel=" + (r.Value == PaketTyp.ToyotaBT ? "BT" : "WS") + "|" + r.Key);

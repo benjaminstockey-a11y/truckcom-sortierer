@@ -11,5 +11,5 @@ if not exist "%CSC%" (
 )
 > src\Version.g.cs echo static class AppVersion { public const string Text = "%VER%"; }
 if not exist dist mkdir dist
-"%CSC%" /nologo /target:winexe /optimize+ /out:dist\TruckCom-Sortierer.exe /win32icon:app.ico /resource:logo.png,logo.png /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll /r:System.Windows.Forms.dll /r:System.Drawing.dll src\*.cs > build-log.txt 2>&1
+"%CSC%" /nologo /target:winexe /optimize+ /out:dist\TruckCom-Sortierer.exe /win32icon:app.ico /resource:logo.png,logo.png /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:Microsoft.CSharp.dll /r:System.Core.dll src\*.cs > build-log.txt 2>&1
 exit /b %ERRORLEVEL%
