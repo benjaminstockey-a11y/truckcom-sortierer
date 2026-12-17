@@ -780,6 +780,9 @@ class MainForm : Form
         trayUeberwachen.CheckedChanged += (s, e) => { if (chkUeberwachen.Checked != trayUeberwachen.Checked) chkUeberwachen.Checked = trayUeberwachen.Checked; };
         m.Items.Add(trayUeberwachen);
         m.Items.Add("Downloads-Ordner öffnen", null, (s, e) => OrdnerOeffnen(DownloadWaechter.DownloadsOrdner()));
+        trayStopp = new ToolStripMenuItem("Toyota-Downloads stoppen") { Visible = false };
+        trayStopp.Click += (s, e) => DownloadsStoppen();
+        m.Items.Add(trayStopp);
         m.Items.Add(new ToolStripSeparator());
         m.Items.Add("Beenden", null, (s, e) => { beenden = true; Close(); });
         tray.ContextMenuStrip = m;
@@ -788,6 +791,7 @@ class MainForm : Form
         {
             Anzeigen();
             if (anmeldungNoetig) { anmeldungNoetig = false; ToyotaPruefen(true, true); }
+            else if (vieleFehlende != null) VieleFehlendeAnbieten();
         };
     }
 
@@ -942,6 +946,47 @@ class MainForm : Form
     readonly Queue<SpEintrag> dlWarteschlange = new Queue<SpEintrag>();
     readonly Dictionary<string, SpEintrag> erwartet = new Dictionary<string, SpEintrag>(StringComparer.OrdinalIgnoreCase);
     int batchGesamt, batchKopiert, batchUnbekannt, batchProbleme;
+    const int MaxEinzelDownloads = 10;
+    List<SpEintrag> vieleFehlende;
+    Button btnDownloadsStoppen;
+    ToolStripMenuItem trayStopp;
+
+    void DownloadsStoppen()
+    {
+        int offen = dlWarteschlange.Count;
+        dlWarteschlange.Clear();
+        erwartet.Clear();
+        dlTimer.Stop();
+        btnDownloadsStoppen.Visible = false;
+        if (trayStopp != null) trayStopp.Visible = false;
+        einst.LetztePruefungText = "Downloads gestoppt"; einst.Speichern();
+        ToyotaStatusZeigen();
+        Melden("Toyota-Downloads gestoppt", offen + " weitere Downloads wurden nicht mehr gestartet.", ToolTipIcon.Info);
+    }
+
+    // Bei vielen fehlenden Paketen: je Fahrzeugbereich die Toyota-Ordneransicht öffnen (dort „Herunterladen“ = ein ZIP)
+    void VieleFehlendeAnbieten()
+    {
+        var liste = vieleFehlende;
+        if (liste == null || liste.Count == 0) return;
+        Anzeigen();
+        var gruppen = liste.GroupBy(ToyotaListe.Bereich).OrderByDescending(g => g.Count()).ToList();
+        string text = string.Join("\n", gruppen.Take(12).Select(g => "  • " + g.Key + ":  " + g.Count() + " Pakete"));
+        if (gruppen.Count > 12) text += "\n  … und " + (gruppen.Count - 12) + " weitere Bereiche";
+        var antwort = MessageBox.Show(this,
+            liste.Count + " Pakete von der Toyota-Seite fehlen in deinen TruckCom-Ordnern:\n\n" + text +
+            "\n\nSo viele lade ich nicht einzeln herunter. Soll ich die " + Math.Min(gruppen.Count, 12) + " Toyota-Ordner im Browser öffnen?\n" +
+            "Dort jeweils oben auf „Herunterladen“ klicken – die Überwachung sortiert alles automatisch ein.\n(Bitte im WLAN – das sind viele Daten.)",
+            Text, MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+        vieleFehlende = null;
+        if (antwort != DialogResult.Yes) return;
+        if (!waechter.Aktiv) waechter.Start(DownloadWaechter.DownloadsOrdner());
+        foreach (var g in gruppen.Take(12))
+        {
+            try { Process.Start(ToyotaListe.OrdnerUrl(g.First())); } catch { }
+            Thread.Sleep(400);
+        }
+    }
     DateTime batchLetzteAktivitaet;
 
     Control ToyotaLeisteBauen(ToolTip tipp)
@@ -965,7 +1010,12 @@ class MainForm : Form
         btnEinrichten.Anchor = AnchorStyles.Right;
         btnEinrichten.Click += (s, e) => ToyotaEinrichten();
         tipp.SetToolTip(btnEinrichten, "Die aus SharePoint exportierte Excel-Datei (mit Verbindung) auswählen.");
-        t.Controls.Add(titel, 0, 0); t.Controls.Add(lblToyota, 1, 0); t.Controls.Add(chkAuto, 2, 0); t.Controls.Add(btnToyotaPruefen, 3, 0); t.Controls.Add(btnEinrichten, 4, 0);
+        btnDownloadsStoppen = Design.Knopf("Downloads stoppen");
+        btnDownloadsStoppen.ForeColor = Design.Rot; btnDownloadsStoppen.Anchor = AnchorStyles.Right; btnDownloadsStoppen.Visible = false;
+        btnDownloadsStoppen.Click += (s, e) => DownloadsStoppen();
+        t.ColumnCount = 6;
+        t.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        t.Controls.Add(titel, 0, 0); t.Controls.Add(lblToyota, 1, 0); t.Controls.Add(chkAuto, 2, 0); t.Controls.Add(btnDownloadsStoppen, 3, 0); t.Controls.Add(btnToyotaPruefen, 4, 0); t.Controls.Add(btnEinrichten, 5, 0);
         k.Controls.Add(t);
         ToyotaStatusZeigen();
         return k;
@@ -1052,17 +1102,14 @@ class MainForm : Form
                     if (vomBenutzer) Melden("Toyota-Seite geprüft", "Keine neuen Pakete – alles aktuell.", ToolTipIcon.Info);
                     return;
                 }
-                if (fehlende.Count > 25)
+                if (fehlende.Count > MaxEinzelDownloads)
                 {
-                    // Sicherung: sehr viele fehlende Pakete nicht ungefragt laden
-                    Anzeigen();
-                    string bsp = string.Join("\n", fehlende.Take(8).Select(f => "  • " + f.Name + "   (" + f.Ordner + ")"));
-                    if (MessageBox.Show(this, fehlende.Count + " Pakete von der Toyota-Seite fehlen in deinen TruckCom-Ordnern, z. B.:\n\n" + bsp + "\n\nAlle jetzt über den Browser herunterladen?\n(Bitte nur im WLAN – das kann viele Daten sein.)",
-                            Text, MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
-                    {
-                        einst.LetztePruefungText = fehlende.Count + " fehlende Pakete nicht geladen"; einst.Speichern(); ToyotaStatusZeigen();
-                        return;
-                    }
+                    // Viele Pakete: nicht je Paket einen Browser-Tab, sondern die betroffenen Ordner zum Komplett-Download öffnen
+                    vieleFehlende = fehlende;
+                    einst.LetztePruefungText = fehlende.Count + " neue Pakete – bitte Ordner herunterladen"; einst.Speichern(); ToyotaStatusZeigen();
+                    if (Visible) VieleFehlendeAnbieten();
+                    else Melden("Viele neue Toyota-Pakete", fehlende.Count + " Pakete fehlen. Zum Herunterladen der Ordner hier klicken.", ToolTipIcon.Info);
+                    return;
                 }
                 DownloadsStarten(fehlende);
             }));
@@ -1083,6 +1130,8 @@ class MainForm : Form
         batchLetzteAktivitaet = DateTime.Now;
         Melden("Neue Toyota-Pakete", liste.Count + " neue Pakete werden heruntergeladen und einsortiert…", ToolTipIcon.Info);
         lblToyota.Text = liste.Count + " neue Pakete werden heruntergeladen…";
+        btnDownloadsStoppen.Visible = true;
+        if (trayStopp != null) trayStopp.Visible = true;
         DownloadNaechster();
         dlTimer.Start();
     }
@@ -1120,6 +1169,8 @@ class MainForm : Form
     void BatchAbschliessen()
     {
         dlTimer.Stop();
+        btnDownloadsStoppen.Visible = false;
+        if (trayStopp != null) trayStopp.Visible = false;
         string text = batchKopiert + " neue Pakete von der Toyota-Seite einsortiert.";
         if (batchUnbekannt > 0) text += "\n" + batchUnbekannt + " nicht zugeordnet – zum Zuordnen hier klicken.";
         if (batchProbleme > 0) text += "\n" + batchProbleme + " Probleme – zum Ansehen hier klicken.";

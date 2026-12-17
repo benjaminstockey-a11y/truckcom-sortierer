@@ -214,6 +214,25 @@ static class ToyotaListe
         try { Directory.CreateDirectory(App.DataDir); File.AppendAllLines(GeladenDatei, new[] { Schluessel(e) }, Encoding.UTF8); } catch { }
     }
 
+    // Fahrzeugbereich eines Pakets, z. B. "Machine Software BT WH/RT Reach truck"
+    public static string Bereich(SpEintrag e)
+    {
+        var teile = e.Ordner.Split('/');
+        return string.Join("/", teile.Take(Math.Min(2, teile.Length)));
+    }
+
+    // Link zur SharePoint-Ordneransicht eines Bereichs (dort „Herunterladen“ klicken = ein ZIP für alles)
+    public static string OrdnerUrl(SpEintrag e)
+    {
+        int h = e.Url.IndexOf('/', 8);
+        string host = h > 0 ? e.Url.Substring(0, h) : e.Url;
+        int i = e.Pfad.IndexOf("Shared Documents", StringComparison.OrdinalIgnoreCase);
+        string bibliothek = i >= 0 ? e.Pfad.Substring(0, i + "Shared Documents".Length) : e.Pfad;
+        string ordner = "/" + bibliothek + "/" + Bereich(e);
+        return host + "/" + string.Join("/", bibliothek.Split('/').Select(Uri.EscapeDataString))
+             + "/Forms/AllItems.aspx?id=" + Uri.EscapeDataString(ordner);
+    }
+
     // Browser hängt bei doppelten Namen " (1)" an
     public static string OhneZaehler(string dateiname)
     {
