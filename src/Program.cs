@@ -75,6 +75,8 @@ class Einstellungen
     public bool Unterordner = false;
     public bool Ersetzen = false;
     public bool Adminkanal = false;
+    // Gemerkte Zuordnungen: Ordner in der Quelle -> Typ (für Pakete, die nicht am Inhalt erkennbar sind)
+    public Dictionary<string, PaketTyp> Regeln = new Dictionary<string, PaketTyp>(StringComparer.OrdinalIgnoreCase);
 
     static string Datei { get { return Path.Combine(App.DataDir, "einstellungen.txt"); } }
 
@@ -101,6 +103,17 @@ class Einstellungen
                         case "Unterordner": e.Unterordner = v == "1"; break;
                         case "Ersetzen": e.Ersetzen = v == "1"; break;
                         case "Adminkanal": e.Adminkanal = v == "1"; break;
+                        case "Regel":
+                            {
+                                int j = v.IndexOf('|');
+                                if (j > 0)
+                                {
+                                    string t = v.Substring(0, j), ordner = v.Substring(j + 1);
+                                    if (t == "BT") e.Regeln[ordner] = PaketTyp.ToyotaBT;
+                                    else if (t == "WS") e.Regeln[ordner] = PaketTyp.WarehouseService;
+                                }
+                                break;
+                            }
                     }
                 }
             }
@@ -114,10 +127,13 @@ class Einstellungen
         try
         {
             Directory.CreateDirectory(App.DataDir);
-            File.WriteAllLines(Datei, new[] {
+            var zeilen = new List<string> {
                 "ZielBT=" + ZielBT, "ZielWS=" + ZielWS, "LetzteQuelle=" + LetzteQuelle,
                 "Unterordner=" + (Unterordner ? "1" : "0"), "Ersetzen=" + (Ersetzen ? "1" : "0"),
-                "Adminkanal=" + (Adminkanal ? "1" : "0") }, Encoding.UTF8);
+                "Adminkanal=" + (Adminkanal ? "1" : "0") };
+            foreach (var r in Regeln)
+                zeilen.Add("Regel=" + (r.Value == PaketTyp.ToyotaBT ? "BT" : "WS") + "|" + r.Key);
+            File.WriteAllLines(Datei, zeilen.ToArray(), Encoding.UTF8);
         }
         catch { }
     }

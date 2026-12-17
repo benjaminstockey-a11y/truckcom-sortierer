@@ -274,6 +274,29 @@ public static class Sortierer
         typ = PaketTyp.Unbekannt; grund = ""; return false;
     }
 
+    // Wendet gemerkte Zuordnungen an: nur auf Pakete, die NICHT am Inhalt erkannt wurden.
+    // Gilt für den Ordner selbst und alle Unterordner (längste passende Regel gewinnt).
+    public static void RegelnAnwenden(List<Paket> pakete, Dictionary<string, PaketTyp> regeln)
+    {
+        foreach (var p in pakete)
+        {
+            if (p.Grund == "Inhalt") continue;
+            string treffer = null;
+            foreach (var r in regeln.Keys)
+            {
+                bool passt = string.Equals(p.Herkunft, r, StringComparison.OrdinalIgnoreCase)
+                          || (p.Herkunft ?? "").StartsWith(r + "/", StringComparison.OrdinalIgnoreCase);
+                if (passt && (treffer == null || r.Length > treffer.Length)) treffer = r;
+            }
+            if (treffer != null) { p.Typ = regeln[treffer]; p.Grund = "gemerkt"; }
+            else if (p.Grund == "gemerkt" || p.Grund == "manuell")
+            {
+                p.Typ = AusOrdnername(p.Herkunft);
+                p.Grund = p.Typ == PaketTyp.Unbekannt ? "nicht erkannt" : "Ordnername";
+            }
+        }
+    }
+
     public static PaketTyp AusOrdnername(string ordner)
     {
         string o = (ordner ?? "").ToLowerInvariant();

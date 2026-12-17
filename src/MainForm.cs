@@ -19,6 +19,7 @@ class MainForm : Form
     Label lblZusammenfassung, lblStatus;
     DataGridView grid;
     Button btnAbbrechen;
+    FlowLayoutPanel zuordnenLeiste;
     Label lblDetail;
     Button btnSortieren, btnOeffnenBT, btnOeffnenWS, btnQuelleZip, btnQuelleOrdner;
     ProgressBar fortschritt;
@@ -65,7 +66,8 @@ class MainForm : Form
 
     void Aufbauen()
     {
-        var haupt = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 6, Padding = new Padding(10) };
+        var haupt = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 7, Padding = new Padding(10) };
+        haupt.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         haupt.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         haupt.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         haupt.RowStyles.Add(new RowStyle(SizeType.AutoSize));
@@ -134,6 +136,22 @@ class MainForm : Form
         lblZusammenfassung = new Label { AutoSize = true, Font = new Font(Font, FontStyle.Bold), Margin = new Padding(3, 8, 3, 4), Text = "Noch keine Datei geladen." };
         haupt.Controls.Add(lblZusammenfassung, 0, 3);
 
+        // Manuelle Zuordnung für Pakete, die nicht automatisch erkannt werden
+        zuordnenLeiste = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, Visible = false, Margin = new Padding(0, 0, 0, 4), WrapContents = true };
+        var lblZ = new Label { AutoSize = true, Text = "Markierte Pakete zuordnen:", Margin = new Padding(3, 8, 6, 3) };
+        var bAlle = new Button { Text = "Alle unbekannten markieren", AutoSize = true };
+        var bBT = new Button { Text = "→ TruckCom ToyotaBT", AutoSize = true, ForeColor = Rot };
+        var bWS = new Button { Text = "→ TruckCom Warehouse Service", AutoSize = true, ForeColor = Color.FromArgb(0, 90, 170) };
+        var bWeg = new Button { Text = "Zuordnung aufheben", AutoSize = true };
+        var hinweis = new Label { AutoSize = true, ForeColor = SystemColors.GrayText, Margin = new Padding(8, 8, 3, 3),
+            Text = "Wird je Ordner gemerkt und beim nächsten Download automatisch angewendet." };
+        bAlle.Click += (s, e) => AlleUnbekanntenMarkieren();
+        bBT.Click += (s, e) => MarkierteZuordnen(PaketTyp.ToyotaBT);
+        bWS.Click += (s, e) => MarkierteZuordnen(PaketTyp.WarehouseService);
+        bWeg.Click += (s, e) => MarkierteZuordnen(PaketTyp.Unbekannt);
+        zuordnenLeiste.Controls.AddRange(new Control[] { lblZ, bAlle, bBT, bWS, bWeg, hinweis });
+        haupt.Controls.Add(zuordnenLeiste, 0, 4);
+
         // Liste
         grid = new DataGridView
         {
@@ -146,7 +164,17 @@ class MainForm : Form
         grid.Columns.Add("ziel", "Gehört zu"); grid.Columns[1].FillWeight = 22;
         grid.Columns.Add("herkunft", "Ordner in der Quelle"); grid.Columns[2].FillWeight = 45;
         grid.Columns.Add("status", "Status"); grid.Columns[3].FillWeight = 30;
-        haupt.Controls.Add(grid, 0, 4);
+        var menue = new ContextMenuStrip();
+        menue.Items.Add("Zu TruckCom ToyotaBT", null, (s, e) => MarkierteZuordnen(PaketTyp.ToyotaBT));
+        menue.Items.Add("Zu TruckCom Warehouse Service", null, (s, e) => MarkierteZuordnen(PaketTyp.WarehouseService));
+        menue.Items.Add("Zuordnung aufheben", null, (s, e) => MarkierteZuordnen(PaketTyp.Unbekannt));
+        grid.ContextMenuStrip = menue;
+        grid.CellMouseDown += (s, e) =>
+        {
+            if (e.Button == MouseButtons.Right && e.RowIndex >= 0 && !grid.Rows[e.RowIndex].Selected)
+            { grid.ClearSelection(); grid.Rows[e.RowIndex].Selected = true; }
+        };
+        haupt.Controls.Add(grid, 0, 5);
 
         // Unten
         var unten = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 4, Margin = new Padding(0, 8, 0, 0) };
@@ -169,7 +197,7 @@ class MainForm : Form
         btnSortieren.FlatAppearance.BorderSize = 0;
         btnSortieren.Click += (s, e) => Kopieren();
         unten.Controls.Add(statusBox, 0, 0); unten.Controls.Add(fortschritt, 1, 0); unten.Controls.Add(btnAbbrechen, 2, 0); unten.Controls.Add(btnSortieren, 3, 0);
-        haupt.Controls.Add(unten, 0, 5);
+        haupt.Controls.Add(unten, 0, 6);
     }
 
     static GroupBox Gruppe(string titel)
@@ -264,6 +292,7 @@ class MainForm : Form
                     return;
                 }
                 pakete = ergebnis;
+                Sortierer.RegelnAnwenden(pakete, einst.Regeln);
                 ListeAnzeigen();
             }));
         });
@@ -277,12 +306,13 @@ class MainForm : Form
         grid.Rows.Clear();
         foreach (var p in pakete)
         {
-            int i = grid.Rows.Add(p.Name, p.TypText, p.Herkunft, p.Status);
+            int i = grid.Rows.Add(p.Name, p.TypText + (p.Grund == "manuell" || p.Grund == "gemerkt" ? "  (von Hand)" : ""), p.Herkunft, p.Status);
             grid.Rows[i].Tag = p;
             Faerben(grid.Rows[i], p);
         }
         grid.ResumeLayout();
 
+        zuordnenLeiste.Visible = pakete.Count > 0;
         int bt = pakete.Count(p => p.Typ == PaketTyp.ToyotaBT);
         int ws = pakete.Count(p => p.Typ == PaketTyp.WarehouseService);
         int un = pakete.Count(p => p.Typ == PaketTyp.Unbekannt);
@@ -299,6 +329,55 @@ class MainForm : Form
             pakete.Count, bt, btEind, ws, wsEind, un > 0 ? "   |   Unbekannt: " + un : "");
         lblStatus.Text = chkUnterordner.Checked ? "" : "Doppelte Pakete (gleicher Name und Inhalt) werden nur einmal kopiert.";
         btnSortieren.Enabled = bt + ws > 0;
+    }
+
+    void AlleUnbekanntenMarkieren()
+    {
+        grid.ClearSelection();
+        foreach (DataGridViewRow r in grid.Rows)
+        {
+            var p = r.Tag as Paket;
+            if (p != null && p.Typ == PaketTyp.Unbekannt) r.Selected = true;
+        }
+        var erste = grid.Rows.Cast<DataGridViewRow>().FirstOrDefault(r => r.Selected);
+        if (erste != null) grid.FirstDisplayedScrollingRowIndex = erste.Index;
+    }
+
+    // Ordnet die markierten Pakete zu und merkt sich das je Ordner.
+    void MarkierteZuordnen(PaketTyp typ)
+    {
+        if (beschaeftigt) return;
+        var markiert = grid.SelectedRows.Cast<DataGridViewRow>().Select(r => r.Tag as Paket).Where(p => p != null).ToList();
+        if (markiert.Count == 0)
+        {
+            MessageBox.Show(this, "Bitte zuerst Pakete in der Liste markieren (mit Strg oder Umschalt mehrere).", Text, MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+        var amInhaltErkannt = markiert.Where(p => p.Grund == "Inhalt").ToList();
+        if (amInhaltErkannt.Count > 0 && typ != PaketTyp.Unbekannt)
+        {
+            if (MessageBox.Show(this, amInhaltErkannt.Count + " der markierten Pakete wurden am Inhalt eindeutig erkannt.\n\nTrotzdem umsortieren?",
+                    Text, MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
+                markiert = markiert.Where(p => p.Grund != "Inhalt").ToList();
+        }
+        foreach (var ordner in markiert.Select(p => p.Herkunft ?? "").Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            if (typ == PaketTyp.Unbekannt) einst.Regeln.Remove(ordner);
+            else einst.Regeln[ordner] = typ;
+        }
+        einst.Speichern();
+        foreach (var p in markiert)
+        {
+            if (typ == PaketTyp.Unbekannt) { if (p.Grund != "Inhalt") { p.Typ = PaketTyp.Unbekannt; p.Grund = "nicht erkannt"; } }
+            else { p.Typ = typ; p.Grund = "manuell"; }
+            if ((p.Status ?? "").StartsWith("nicht kopiert")) p.Status = "";
+        }
+        // Andere Pakete aus denselben Ordnern gleich mitziehen
+        Sortierer.RegelnAnwenden(pakete, einst.Regeln);
+        int erste = grid.FirstDisplayedScrollingRowIndex;
+        ListeAnzeigen();
+        if (erste >= 0 && erste < grid.Rows.Count) grid.FirstDisplayedScrollingRowIndex = erste;
+        lblStatus.Text = markiert.Count + " Pakete zugeordnet. Jetzt „Sortieren und kopieren“ klicken.";
     }
 
     void Faerben(DataGridViewRow r, Paket p)
