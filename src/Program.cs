@@ -61,7 +61,28 @@ static class App
         Installer.AltlastenEntfernen();
         string quelle = null;
         foreach (var a in args) if (!a.StartsWith("--")) { quelle = a; break; }
-        Application.Run(new MainForm(quelle));
+        bool hintergrund = argListe.Contains("--hintergrund");
+
+        // Nur eine Instanz je Windows-Sitzung (Remote-Server: jeder Benutzer hat seine eigene).
+        bool neu;
+        using (var mutex = new System.Threading.Mutex(true, "Local\\" + AppName + "-Instanz", out neu))
+        {
+            if (!neu)
+            {
+                // Nach einem Update kurz warten, bis die alte Instanz beendet ist
+                bool frei = false;
+                if (argListe.Contains("--nach-update"))
+                {
+                    try { frei = mutex.WaitOne(15000); } catch (System.Threading.AbandonedMutexException) { frei = true; }
+                }
+                if (!frei)
+                {
+                    if (!hintergrund) Einzelinstanz.AndereZeigen();
+                    return;
+                }
+            }
+            Application.Run(new MainForm(quelle, hintergrund));
+        }
     }
 }
 
@@ -75,6 +96,8 @@ class Einstellungen
     public bool Unterordner = false;
     public bool Ersetzen = false;
     public bool Adminkanal = false;
+    public bool Ueberwachen = true;
+    public bool HinweisHintergrundGezeigt = false;
     // Gemerkte Zuordnungen: Ordner in der Quelle -> Typ (für Pakete, die nicht am Inhalt erkennbar sind)
     public Dictionary<string, PaketTyp> Regeln = new Dictionary<string, PaketTyp>(StringComparer.OrdinalIgnoreCase);
 
@@ -103,6 +126,8 @@ class Einstellungen
                         case "Unterordner": e.Unterordner = v == "1"; break;
                         case "Ersetzen": e.Ersetzen = v == "1"; break;
                         case "Adminkanal": e.Adminkanal = v == "1"; break;
+                        case "Ueberwachen": e.Ueberwachen = v == "1"; break;
+                        case "HinweisHintergrund": e.HinweisHintergrundGezeigt = v == "1"; break;
                         case "Regel":
                             {
                                 int j = v.IndexOf('|');
@@ -130,7 +155,9 @@ class Einstellungen
             var zeilen = new List<string> {
                 "ZielBT=" + ZielBT, "ZielWS=" + ZielWS, "LetzteQuelle=" + LetzteQuelle,
                 "Unterordner=" + (Unterordner ? "1" : "0"), "Ersetzen=" + (Ersetzen ? "1" : "0"),
-                "Adminkanal=" + (Adminkanal ? "1" : "0") };
+                "Adminkanal=" + (Adminkanal ? "1" : "0"),
+                "Ueberwachen=" + (Ueberwachen ? "1" : "0"),
+                "HinweisHintergrund=" + (HinweisHintergrundGezeigt ? "1" : "0") };
             foreach (var r in Regeln)
                 zeilen.Add("Regel=" + (r.Value == PaketTyp.ToyotaBT ? "BT" : "WS") + "|" + r.Key);
             File.WriteAllLines(Datei, zeilen.ToArray(), Encoding.UTF8);
@@ -269,6 +296,23 @@ static class Installer
         catch { }
     }
 
+    const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
+
+    // Mit Windows im Hintergrund starten (nur für die Download-Überwachung)
+    public static void Autostart(bool an)
+    {
+        try
+        {
+            using (var k = Registry.CurrentUser.OpenSubKey(RunKey, true))
+            {
+                if (k == null) return;
+                if (an) k.SetValue(App.AppName, "\"" + App.InstalledExe + "\" --hintergrund");
+                else if (k.GetValue(App.AppName) != null) k.DeleteValue(App.AppName, false);
+            }
+        }
+        catch { }
+    }
+
     public static void Deinstallieren()
     {
         if (MessageBox.Show(App.DisplayName + " wirklich deinstallieren?", App.DisplayName,
@@ -278,6 +322,7 @@ static class Installer
         try { File.Delete(DesktopLink); } catch { }
         try { File.Delete(StartmenueLink); } catch { }
         try { Registry.CurrentUser.DeleteSubKeyTree(UninstallKey); } catch { }
+        Autostart(false);
         if (datenWeg) { try { Directory.Delete(App.DataDir, true); } catch { } }
         // Die laufende EXE kann sich nicht selbst löschen -> per cmd kurz danach entfernen
         try
@@ -332,7 +377,7 @@ static class Updater
         return beste;
     }
 
-    public static void Installieren(UpdateInfo info, bool neuStarten)
+    public static void Installieren(UpdateInfo info, bool neuStarten, string startArgumente = "")
     {
         if (!info.Url.StartsWith("https://github.com/" + App.Repo + "/", StringComparison.OrdinalIgnoreCase))
             throw new Exception("Ungültige Download-Adresse.");
@@ -350,7 +395,7 @@ static class Updater
         Installer.ExeErsetzen(neu, App.InstalledExe);
         try { File.Delete(neu); } catch { }
         Installer.RegistryVersionAktualisieren();
-        if (neuStarten) Process.Start(App.InstalledExe);
+        if (neuStarten) Process.Start(App.InstalledExe, ("--nach-update " + startArgumente).Trim());
     }
 
     static string Feld(string json, string name)
@@ -380,5 +425,25 @@ static class Updater
         int n;
         r[3] = test == null ? int.MaxValue : (int.TryParse(test, out n) ? n : 0);
         return r;
+    }
+}
+
+// Zweiter Start: vorhandenes Fenster nach vorne holen statt zweite Instanz
+static class Einzelinstanz
+{
+    static string Name { get { return "Local\\" + App.AppName + "-Zeigen"; } }
+
+    public static void AndereZeigen()
+    {
+        try
+        {
+            using (var ev = System.Threading.EventWaitHandle.OpenExisting(Name)) ev.Set();
+        }
+        catch { }
+    }
+
+    public static System.Threading.EventWaitHandle Erstellen()
+    {
+        return new System.Threading.EventWaitHandle(false, System.Threading.EventResetMode.AutoReset, Name);
     }
 }

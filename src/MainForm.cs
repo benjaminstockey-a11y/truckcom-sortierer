@@ -25,8 +25,17 @@ class MainForm : Form
     Balken fortschritt;
 
 
-    public MainForm(string startQuelle)
+    bool startVersteckt, beenden, autoLaeuft;
+    NotifyIcon tray;
+    ToolStripMenuItem trayUeberwachen;
+    DownloadWaechter waechter = new DownloadWaechter();
+    readonly Queue<string> autoWarteschlange = new Queue<string>();
+    CheckBox chkUeberwachen;
+    System.Windows.Forms.Timer updateTimer;
+
+    public MainForm(string startQuelle, bool hintergrund = false)
     {
+        startVersteckt = hintergrund;
         Text = App.DisplayName;
         try { Icon = Icon.ExtractAssociatedIcon(App.CurrentExe); } catch { }
         Font = new Font("Segoe UI", 9.5f);
@@ -35,6 +44,14 @@ class MainForm : Form
         StartPosition = FormStartPosition.CenterScreen;
 
         Aufbauen();
+        TrayEinrichten();
+        EinzelinstanzEmpfangen();
+        waechter.NeueZip += pfad => { try { BeginInvoke((Action)(() => AutoNeueZip(pfad))); } catch { } };
+        UeberwachungAnwenden(false);
+        updateTimer = new System.Windows.Forms.Timer { Interval = 6 * 60 * 60 * 1000 };
+        updateTimer.Tick += (s, e) => UpdateImHintergrund();
+        updateTimer.Start();
+        if (startVersteckt) UpdateImHintergrund();
 
         Shown += (s, e) =>
         {
@@ -44,9 +61,22 @@ class MainForm : Form
         };
         FormClosing += (s, e) =>
         {
+            // Mit aktiver Überwachung: Fenster-X schließt nur das Fenster, das Programm läuft im Infobereich weiter
+            if (!beenden && einst.Ueberwachen && e.CloseReason == CloseReason.UserClosing)
+            {
+                e.Cancel = true;
+                EinstellungenUebernehmen();
+                Hide();
+                if (!einst.HinweisHintergrundGezeigt)
+                {
+                    einst.HinweisHintergrundGezeigt = true; einst.Speichern();
+                    Melden("Läuft im Hintergrund weiter", "Neue TruckCom-Downloads werden automatisch sortiert. Beenden über das Symbol hier unten rechts.", ToolTipIcon.Info);
+                }
+                return;
+            }
             if (beschaeftigt) { e.Cancel = MessageBox.Show("Es wird gerade kopiert. Trotzdem beenden?", Text, MessageBoxButtons.YesNo) != DialogResult.Yes; }
             EinstellungenUebernehmen();
-            if (!e.Cancel) Sortierer.Schliessen();
+            if (!e.Cancel) { Sortierer.Schliessen(); waechter.Stop(); if (tray != null) tray.Visible = false; }
             if (!e.Cancel && updateInfo != null && !updateInstalliert)
             {
                 // Still installieren, ohne Neustart
@@ -179,7 +209,10 @@ class MainForm : Form
         var tipp = new ToolTip();
         tipp.SetToolTip(chkUnterordner, "Aus: alle ZIPs direkt in den Zielordner (empfohlen).\nAn: je Fahrzeugtyp ein eigener Unterordner.");
         tipp.SetToolTip(chkErsetzen, "Liegt im Ziel schon eine Datei mit gleichem Namen, aber anderem Inhalt, wird sie überschrieben.");
-        optionen.Controls.Add(chkUnterordner); optionen.Controls.Add(chkErsetzen);
+        chkUeberwachen = new CheckBox { Text = "Downloads-Ordner automatisch überwachen", AutoSize = true, Checked = einst.Ueberwachen, ForeColor = Design.Text, Font = Design.Schrift(9.5f, FontStyle.Bold), Margin = new Padding(2, 3, 3, 3) };
+        tipp.SetToolTip(chkUeberwachen, "Neue TruckCom-Downloads im Downloads-Ordner werden automatisch sortiert und kopiert.\nDas Programm läuft dafür im Infobereich weiter und startet mit Windows.");
+        chkUeberwachen.CheckedChanged += (s, e) => { einst.Ueberwachen = chkUeberwachen.Checked; einst.Speichern(); UeberwachungAnwenden(true); };
+        optionen.Controls.Add(chkUnterordner); optionen.Controls.Add(chkErsetzen); optionen.Controls.Add(chkUeberwachen);
         k2inhalt.Controls.Add(optionen, 0, 2);
         k2.Controls.Add(k2inhalt);
 
@@ -414,7 +447,9 @@ class MainForm : Form
 
     // ---------------- Einlesen ----------------
 
-    void QuelleLaden(string pfad)
+    void QuelleLaden(string pfad) { QuelleLaden(pfad, null); }
+
+    void QuelleLaden(string pfad, Action danach)
     {
         if (beschaeftigt) return;
         txtQuelle.Text = pfad;
@@ -456,6 +491,7 @@ class MainForm : Form
                 lblDetail.Text = "";
                 if (fehler is OperationCanceledException)
                 {
+                    if (autoLaeuft) AutoFertig(pfad);
                     Sortierer.Schliessen();
                     lblZusammenfassung.Text = "Einlesen abgebrochen.";
                     lblStatus.Text = "";
@@ -465,12 +501,14 @@ class MainForm : Form
                 {
                     lblZusammenfassung.Text = "Datei konnte nicht gelesen werden.";
                     lblStatus.Text = "";
-                    MessageBox.Show(this, "Die Datei konnte nicht gelesen werden:\n" + fehler.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    if (autoLaeuft) { Melden("Download konnte nicht gelesen werden", Path.GetFileName(pfad) + ": " + fehler.Message, ToolTipIcon.Warning); AutoFertig(pfad); }
+                    else MessageBox.Show(this, "Die Datei konnte nicht gelesen werden:\n" + fehler.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
                     return;
                 }
                 pakete = ergebnis;
                 Sortierer.RegelnAnwenden(pakete, einst.Regeln);
                 ListeAnzeigen();
+                if (danach != null) danach();
             }));
         });
         t.IsBackground = true;
@@ -566,18 +604,21 @@ class MainForm : Form
 
     // ---------------- Kopieren ----------------
 
-    void Kopieren()
+    void Kopieren() { Kopieren(null); }
+
+    void Kopieren(Action<KopierErgebnis> danach)
     {
-        if (beschaeftigt || pakete.Count == 0) return;
+        if (beschaeftigt || pakete.Count == 0) { if (danach != null) danach(null); return; }
         EinstellungenUebernehmen();
+        string zielFehler = null;
         if (string.IsNullOrWhiteSpace(einst.ZielBT) || string.IsNullOrWhiteSpace(einst.ZielWS))
+            zielFehler = "Bitte beide Zielordner angeben.";
+        else if (string.Equals(Path.GetFullPath(einst.ZielBT).TrimEnd('\\'), Path.GetFullPath(einst.ZielWS).TrimEnd('\\'), StringComparison.OrdinalIgnoreCase))
+            zielFehler = "ToyotaBT und Warehouse Service haben denselben Zielordner. Bitte zwei verschiedene Ordner wählen.";
+        if (zielFehler != null)
         {
-            MessageBox.Show(this, "Bitte beide Zielordner angeben.", Text, MessageBoxButtons.OK, MessageBoxIcon.Information);
-            return;
-        }
-        if (string.Equals(Path.GetFullPath(einst.ZielBT).TrimEnd('\\'), Path.GetFullPath(einst.ZielWS).TrimEnd('\\'), StringComparison.OrdinalIgnoreCase))
-        {
-            MessageBox.Show(this, "ToyotaBT und Warehouse Service haben denselben Zielordner. Bitte zwei verschiedene Ordner wählen.", Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            if (danach != null) { Melden("Nicht kopiert", zielFehler, ToolTipIcon.Warning); danach(null); }
+            else MessageBox.Show(this, zielFehler, Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return;
         }
 
@@ -603,7 +644,12 @@ class MainForm : Form
             {
                 SetzeBeschaeftigt(false, 0);
                 ListeAnzeigen();
-                if (fehler != null) { MessageBox.Show(this, "Fehler beim Kopieren:\n" + fehler.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Error); return; }
+                if (fehler != null)
+                {
+                    if (danach != null) { Melden("Fehler beim Kopieren", fehler.Message, ToolTipIcon.Error); danach(null); }
+                    else MessageBox.Show(this, "Fehler beim Kopieren:\n" + fehler.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    return;
+                }
                 string msg = "Fertig.\n\n" +
                     "Neu kopiert: " + erg.Kopiert + "\n" +
                     (erg.Ersetzt > 0 ? "Ersetzt: " + erg.Ersetzt + "\n" : "") +
@@ -613,7 +659,8 @@ class MainForm : Form
                     (erg.Uebersprungen > 0 ? "Nicht zuordenbar / übersprungen: " + erg.Uebersprungen + "\n" : "") +
                     (erg.Fehler > 0 ? "Fehler: " + erg.Fehler + "\n" : "");
                 lblStatus.Text = "Fertig: " + erg.Kopiert + " kopiert, " + erg.Vorhanden + " schon vorhanden" + (erg.Konflikt + erg.Fehler > 0 ? ", " + (erg.Konflikt + erg.Fehler) + " Probleme (siehe Liste)" : "");
-                MessageBox.Show(this, msg, Text, MessageBoxButtons.OK, erg.Konflikt + erg.Fehler > 0 ? MessageBoxIcon.Warning : MessageBoxIcon.Information);
+                if (danach != null) danach(erg);
+                else MessageBox.Show(this, msg, Text, MessageBoxButtons.OK, erg.Konflikt + erg.Fehler > 0 ? MessageBoxIcon.Warning : MessageBoxIcon.Information);
             }));
         });
         t.IsBackground = true;
@@ -629,6 +676,7 @@ class MainForm : Form
         fortschritt.Visible = an && max > 0;
         btnAbbrechen.Visible = an; btnAbbrechen.Enabled = true;
         if (!an) lblDetail.Text = "";
+        if (!an && autoWarteschlange.Count > 0) BeginInvoke((Action)AutoWeiter);
         if (max > 0) { fortschritt.Maximum = max; fortschritt.Value = 0; }
     }
 
@@ -658,7 +706,7 @@ class MainForm : Form
                 {
                     updateInfo = info;
                     // Automatisch: Wenn gerade nichts geladen/kopiert wird, sofort still aktualisieren und neu starten.
-                    if (!beschaeftigt && pakete.Count == 0)
+                    if (!beschaeftigt && (pakete.Count == 0 || !Visible) && !autoLaeuft)
                     {
                         updateLeiste.Visible = true;
                         UpdateStarten();
@@ -680,18 +728,156 @@ class MainForm : Form
         if (updateInfo == null || beschaeftigt) return;
         updateKnopf.Enabled = false; updateText.Text = "Installiere Update auf Version " + updateInfo.Version + "…";
         var info = updateInfo;
+        bool sichtbar = Visible;
         var t = new Thread(() =>
         {
             Exception fehler = null;
-            try { Updater.Installieren(info, true); updateInstalliert = true; } catch (Exception ex) { fehler = ex; }
+            try { Updater.Installieren(info, true, sichtbar ? "" : "--hintergrund"); updateInstalliert = true; } catch (Exception ex) { fehler = ex; }
             BeginInvoke((Action)(() =>
             {
-                if (fehler == null) { EinstellungenUebernehmen(); Environment.Exit(0); }
+                if (fehler == null) { EinstellungenUebernehmen(); if (tray != null) tray.Visible = false; Environment.Exit(0); }
                 updateKnopf.Enabled = true;
                 updateText.Text = "Update fehlgeschlagen: " + fehler.Message;
             }));
         });
         t.IsBackground = true;
         t.Start();
+    }
+
+    // ---------------- Hintergrund: Infobereich, Überwachung, Automatik ----------------
+
+    protected override void SetVisibleCore(bool value)
+    {
+        // Beim Start mit --hintergrund kein Fenster zeigen
+        if (startVersteckt && !IsHandleCreated) { CreateHandle(); value = false; }
+        base.SetVisibleCore(value);
+    }
+
+    void TrayEinrichten()
+    {
+        tray = new NotifyIcon { Icon = Icon, Text = App.DisplayName, Visible = true };
+        var m = new ContextMenuStrip();
+        m.Items.Add("Öffnen", null, (s, e) => Anzeigen());
+        trayUeberwachen = new ToolStripMenuItem("Downloads-Ordner überwachen") { Checked = einst.Ueberwachen, CheckOnClick = true };
+        trayUeberwachen.CheckedChanged += (s, e) => { if (chkUeberwachen.Checked != trayUeberwachen.Checked) chkUeberwachen.Checked = trayUeberwachen.Checked; };
+        m.Items.Add(trayUeberwachen);
+        m.Items.Add("Downloads-Ordner öffnen", null, (s, e) => OrdnerOeffnen(DownloadWaechter.DownloadsOrdner()));
+        m.Items.Add(new ToolStripSeparator());
+        m.Items.Add("Beenden", null, (s, e) => { beenden = true; Close(); });
+        tray.ContextMenuStrip = m;
+        tray.DoubleClick += (s, e) => Anzeigen();
+        tray.BalloonTipClicked += (s, e) => Anzeigen();
+    }
+
+    void Anzeigen()
+    {
+        startVersteckt = false;
+        Show();
+        if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+        Activate();
+        BringToFront();
+    }
+
+    void EinzelinstanzEmpfangen()
+    {
+        System.Threading.EventWaitHandle ev;
+        try { ev = Einzelinstanz.Erstellen(); } catch { return; }
+        var t = new Thread(() =>
+        {
+            while (true)
+            {
+                try { ev.WaitOne(); BeginInvoke((Action)Anzeigen); } catch { return; }
+            }
+        });
+        t.IsBackground = true; t.Start();
+    }
+
+    void Melden(string titel, string text, ToolTipIcon art)
+    {
+        try { if (tray != null) tray.ShowBalloonTip(10000, titel, text, art); } catch { }
+    }
+
+    void UeberwachungAnwenden(bool vomBenutzer)
+    {
+        if (trayUeberwachen != null && trayUeberwachen.Checked != einst.Ueberwachen) trayUeberwachen.Checked = einst.Ueberwachen;
+        if (einst.Ueberwachen)
+        {
+            string ordner = DownloadWaechter.DownloadsOrdner();
+            waechter.Start(ordner);
+            if (IstInstalliert()) Installer.Autostart(true);
+            lblStatus.Text = waechter.Aktiv ? "Bereit. Neue Downloads werden automatisch sortiert." : "Downloads-Ordner nicht gefunden: " + ordner;
+            if (vomBenutzer) Melden("Überwachung aktiv", "Neue TruckCom-Downloads in „" + ordner + "“ werden automatisch sortiert.", ToolTipIcon.Info);
+        }
+        else
+        {
+            waechter.Stop();
+            if (IstInstalliert()) Installer.Autostart(false);
+            if (!beschaeftigt) lblStatus.Text = "Bereit.";
+        }
+    }
+
+    void AutoNeueZip(string pfad)
+    {
+        if (!einst.Ueberwachen) return;
+        if (Verarbeitet.Schon(pfad) || autoWarteschlange.Contains(pfad, StringComparer.OrdinalIgnoreCase)) return;
+        autoWarteschlange.Enqueue(pfad);
+        AutoWeiter();
+    }
+
+    void AutoWeiter()
+    {
+        if (beschaeftigt || autoLaeuft || autoWarteschlange.Count == 0) return;
+        string pfad = autoWarteschlange.Dequeue();
+        autoLaeuft = true;
+        lblStatus.Text = "Neuer Download erkannt: " + Path.GetFileName(pfad);
+        var t = new Thread(() =>
+        {
+            bool paketeDrin = DownloadWaechter.EnthaeltPakete(pfad);
+            BeginInvoke((Action)(() =>
+            {
+                if (!paketeDrin) { Verarbeitet.Merken(pfad); autoLaeuft = false; lblStatus.Text = "Bereit. Neue Downloads werden automatisch sortiert."; AutoWeiter(); return; }
+                if (beschaeftigt) { autoWarteschlange.Enqueue(pfad); autoLaeuft = false; return; } // läuft gerade etwas anderes -> danach
+                Melden("Neuer TruckCom-Download", Path.GetFileName(pfad) + " wird sortiert…", ToolTipIcon.Info);
+                QuelleLaden(pfad, () =>
+                {
+                    int un = pakete.Count(p => p.Typ == PaketTyp.Unbekannt);
+                    if (!pakete.Any(p => p.Typ != PaketTyp.Unbekannt))
+                    {
+                        Melden("Keine TruckCom-Pakete zugeordnet", Path.GetFileName(pfad) + ": " + un + " Pakete müssen von Hand zugeordnet werden.", ToolTipIcon.Warning);
+                        AutoFertig(pfad);
+                        return;
+                    }
+                    Kopieren(erg =>
+                    {
+                        if (erg != null)
+                        {
+                            int bt = pakete.Count(p => p.Typ == PaketTyp.ToyotaBT && (p.Status == "kopiert" || p.Status == "ersetzt"));
+                            int ws = pakete.Count(p => p.Typ == PaketTyp.WarehouseService && (p.Status == "kopiert" || p.Status == "ersetzt"));
+                            string text = erg.Kopiert + erg.Ersetzt == 0
+                                ? "Keine neuen Pakete – alle " + erg.Vorhanden + " waren schon vorhanden."
+                                : (erg.Kopiert + erg.Ersetzt) + " neue Pakete kopiert (ToyotaBT " + bt + ", Warehouse " + ws + ").";
+                            if (un > 0) text += "\n" + un + " Pakete nicht zugeordnet – zum Zuordnen hier klicken.";
+                            if (erg.Konflikt + erg.Fehler > 0) text += "\n" + (erg.Konflikt + erg.Fehler) + " Probleme – zum Ansehen hier klicken.";
+                            Melden("TruckCom-Pakete sortiert", text, un + erg.Konflikt + erg.Fehler > 0 ? ToolTipIcon.Warning : ToolTipIcon.Info);
+                        }
+                        AutoFertig(pfad);
+                    });
+                });
+            }));
+        });
+        t.IsBackground = true; t.Start();
+    }
+
+    static bool IstInstalliert()
+    {
+        try { return string.Equals(Path.GetFullPath(App.CurrentExe), Path.GetFullPath(App.InstalledExe), StringComparison.OrdinalIgnoreCase); }
+        catch { return false; }
+    }
+
+    void AutoFertig(string pfad)
+    {
+        try { Verarbeitet.Merken(pfad); } catch { }
+        autoLaeuft = false;
+        if (autoWarteschlange.Count > 0) BeginInvoke((Action)AutoWeiter);
     }
 }
