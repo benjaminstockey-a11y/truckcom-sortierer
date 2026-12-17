@@ -59,6 +59,7 @@ static class App
         }
 
         Installer.AltlastenEntfernen();
+        Installer.SymboleAuffrischenFallsNoetig();
         string quelle = null;
         foreach (var a in args) if (!a.StartsWith("--")) { quelle = a; break; }
         bool hintergrund = argListe.Contains("--hintergrund");
@@ -98,6 +99,7 @@ class Einstellungen
     public bool Adminkanal = false;
     public bool Ueberwachen = true;
     public bool ToyotaAuto = true;
+    public string SymbolVersion = "";
     public DateTime LetztePruefung = DateTime.MinValue;
     public string LetztePruefungText = "";
     public bool HinweisHintergrundGezeigt = false;
@@ -131,6 +133,7 @@ class Einstellungen
                         case "Adminkanal": e.Adminkanal = v == "1"; break;
                         case "Ueberwachen": e.Ueberwachen = v == "1"; break;
                         case "ToyotaAuto": e.ToyotaAuto = v == "1"; break;
+                        case "SymbolVersion": e.SymbolVersion = v; break;
                         case "LetztePruefung": { long t; if (long.TryParse(v, out t)) e.LetztePruefung = new DateTime(t); break; }
                         case "LetztePruefungText": e.LetztePruefungText = v; break;
                         case "HinweisHintergrund": e.HinweisHintergrundGezeigt = v == "1"; break;
@@ -164,6 +167,7 @@ class Einstellungen
                 "Adminkanal=" + (Adminkanal ? "1" : "0"),
                 "Ueberwachen=" + (Ueberwachen ? "1" : "0"),
                 "ToyotaAuto=" + (ToyotaAuto ? "1" : "0"),
+                "SymbolVersion=" + SymbolVersion,
                 "LetztePruefung=" + LetztePruefung.Ticks,
                 "LetztePruefungText=" + LetztePruefungText,
                 "HinweisHintergrund=" + (HinweisHintergrundGezeigt ? "1" : "0") };
@@ -301,6 +305,39 @@ static class Installer
         {
             using (var k = Registry.CurrentUser.OpenSubKey(UninstallKey, true))
                 if (k != null) k.SetValue("DisplayVersion", AppVersion.Text);
+        }
+        catch { }
+    }
+
+    [System.Runtime.InteropServices.DllImport("shell32.dll")]
+    static extern void SHChangeNotify(int wEventId, uint uFlags, IntPtr dwItem1, IntPtr dwItem2);
+
+    // Nach einem Update mit neuem Symbol: Verknüpfungen neu anlegen und Windows-Symbolspeicher auffrischen
+    public static void SymboleAuffrischenFallsNoetig()
+    {
+        try
+        {
+            bool installiert = string.Equals(Path.GetFullPath(App.CurrentExe), Path.GetFullPath(App.InstalledExe), StringComparison.OrdinalIgnoreCase);
+            if (!installiert) return;
+            var e = Einstellungen.Laden();
+            if (e.SymbolVersion == AppVersion.Text) return;
+            foreach (var lnk in new[] { DesktopLink, StartmenueLink })
+            {
+                // Nur vorhandene Verknüpfungen erneuern (vom Benutzer gelöschte nicht wieder anlegen)
+                if (!File.Exists(lnk)) continue;
+                try { File.Delete(lnk); } catch { }
+                Verknuepfung(lnk);
+            }
+            RegistryVersionAktualisieren();
+            SHChangeNotify(0x08000000, 0x1000, IntPtr.Zero, IntPtr.Zero); // SHCNE_ASSOCCHANGED: Symbole neu laden
+            try
+            {
+                var psi = new ProcessStartInfo("ie4uinit.exe", "-show") { CreateNoWindow = true, UseShellExecute = false, WindowStyle = ProcessWindowStyle.Hidden };
+                Process.Start(psi);
+            }
+            catch { }
+            e.SymbolVersion = AppVersion.Text;
+            e.Speichern();
         }
         catch { }
     }
