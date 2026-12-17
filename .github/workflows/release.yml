@@ -1,0 +1,66 @@
+name: Release bauen
+
+on:
+  push:
+    paths:
+      - VERSION
+      - TESTVERSION
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Versionen lesen
+        id: v
+        shell: bash
+        run: |
+          echo "version=$(tr -d ' \r\n' < VERSION)" >> $GITHUB_OUTPUT
+          echo "test=$(tr -d ' \r\n' < TESTVERSION)" >> $GITHUB_OUTPUT
+          echo "notes=$(git log -1 --pretty=%s | sed 's/"/\\"/g')" >> $GITHUB_OUTPUT
+
+      - name: Kanal bestimmen
+        id: k
+        shell: bash
+        run: |
+          V="${{ steps.v.outputs.version }}"; T="${{ steps.v.outputs.test }}"
+          if [ "$(printf '%s\n%s\n' "$V" "$T" | sort -V | tail -1)" != "$V" ]; then
+            N=$(git rev-list --count HEAD)
+            echo "kanal=admin" >> $GITHUB_OUTPUT
+            echo "ver=$T-test.$N" >> $GITHUB_OUTPUT
+          else
+            echo "kanal=stabil" >> $GITHUB_OUTPUT
+            echo "ver=$V" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Bauen
+        shell: cmd
+        run: |
+          call bauen.cmd ${{ steps.k.outputs.ver }}
+          if errorlevel 1 (type build-log.txt & exit /b 1)
+
+      - name: version.json erzeugen
+        shell: bash
+        run: |
+          SHA=$(sha256sum dist/TruckCom-Sortierer.exe | cut -d' ' -f1)
+          if [ "${{ steps.k.outputs.kanal }}" = "admin" ]; then TAG=adminkanal; else TAG="v${{ steps.k.outputs.ver }}"; fi
+          URL="https://github.com/${{ github.repository }}/releases/download/$TAG/TruckCom-Sortierer.exe"
+          printf '{"version":"%s","url":"%s","sha256":"%s","notes":"%s"}\n' "${{ steps.k.outputs.ver }}" "$URL" "$SHA" "${{ steps.v.outputs.notes }}" > dist/version.json
+          echo "TAG=$TAG" >> $GITHUB_ENV
+
+      - name: Release anlegen
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "$TAG" = "adminkanal" ]; then
+            gh release delete adminkanal --yes --cleanup-tag || true
+            gh release create adminkanal dist/TruckCom-Sortierer.exe dist/version.json --prerelease --title "Testversion ${{ steps.k.outputs.ver }}" --notes "${{ steps.v.outputs.notes }}" --target ${{ github.sha }}
+          else
+            gh release create "$TAG" dist/TruckCom-Sortierer.exe dist/version.json --latest --title "Version ${{ steps.k.outputs.ver }}" --notes "${{ steps.v.outputs.notes }}" --target ${{ github.sha }}
+          fi
