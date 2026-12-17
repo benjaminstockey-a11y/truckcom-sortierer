@@ -18,6 +18,8 @@ class MainForm : Form
     CheckBox chkUnterordner, chkErsetzen;
     Label lblZusammenfassung, lblStatus;
     DataGridView grid;
+    Button btnAbbrechen;
+    Label lblDetail;
     Button btnSortieren, btnOeffnenBT, btnOeffnenWS, btnQuelleZip, btnQuelleOrdner;
     ProgressBar fortschritt;
 
@@ -147,11 +149,17 @@ class MainForm : Form
         haupt.Controls.Add(grid, 0, 4);
 
         // Unten
-        var unten = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 3, Margin = new Padding(0, 8, 0, 0) };
+        var unten = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 4, Margin = new Padding(0, 8, 0, 0) };
         unten.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         unten.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 220));
         unten.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        lblStatus = new Label { AutoSize = true, Anchor = AnchorStyles.Left, Text = "" };
+        unten.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        var statusBox = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, AutoSize = true, Anchor = AnchorStyles.Left, WrapContents = false, Margin = new Padding(0) };
+        lblStatus = new Label { AutoSize = true, Text = "" };
+        lblDetail = new Label { AutoSize = true, Text = "", ForeColor = SystemColors.GrayText };
+        statusBox.Controls.Add(lblStatus); statusBox.Controls.Add(lblDetail);
+        btnAbbrechen = new Button { Text = "Abbrechen", AutoSize = true, Visible = false, Padding = new Padding(6, 4, 6, 4) };
+        btnAbbrechen.Click += (s, e) => { Sortierer.Abbrechen = true; btnAbbrechen.Enabled = false; lblDetail.Text = "breche ab…"; };
         fortschritt = new ProgressBar { Dock = DockStyle.Fill, Visible = false };
         btnSortieren = new Button
         {
@@ -160,7 +168,7 @@ class MainForm : Form
         };
         btnSortieren.FlatAppearance.BorderSize = 0;
         btnSortieren.Click += (s, e) => Kopieren();
-        unten.Controls.Add(lblStatus, 0, 0); unten.Controls.Add(fortschritt, 1, 0); unten.Controls.Add(btnSortieren, 2, 0);
+        unten.Controls.Add(statusBox, 0, 0); unten.Controls.Add(fortschritt, 1, 0); unten.Controls.Add(btnAbbrechen, 2, 0); unten.Controls.Add(btnSortieren, 3, 0);
         haupt.Controls.Add(unten, 0, 5);
     }
 
@@ -216,7 +224,7 @@ class MainForm : Form
         var t = new Thread(() =>
         {
             List<Paket> ergebnis = null; Exception fehler = null;
-            DateTime letzte = DateTime.MinValue;
+            DateTime letzte = DateTime.MinValue, letzteDetail = DateTime.MinValue;
             try
             {
                 ergebnis = Sortierer.Einlesen(pfad, (nr, gesamt, name) =>
@@ -226,14 +234,28 @@ class MainForm : Form
                     BeginInvoke((Action)(() =>
                     {
                         lblStatus.Text = "Lese Paket " + nr + " von " + gesamt + "…  " + name;
+                        lblDetail.Text = "";
                         if (gesamt > 0) { fortschritt.Visible = true; fortschritt.Maximum = gesamt; fortschritt.Value = Math.Min(nr, gesamt); }
                     }));
+                }, text =>
+                {
+                    if ((DateTime.Now - letzteDetail).TotalMilliseconds < 200) return;
+                    letzteDetail = DateTime.Now;
+                    BeginInvoke((Action)(() => { if (!Sortierer.Abbrechen) lblDetail.Text = text; }));
                 });
             }
             catch (Exception ex) { fehler = ex; }
             BeginInvoke((Action)(() =>
             {
                 SetzeBeschaeftigt(false, 0);
+                lblDetail.Text = "";
+                if (fehler is OperationCanceledException)
+                {
+                    Sortierer.Schliessen();
+                    lblZusammenfassung.Text = "Einlesen abgebrochen.";
+                    lblStatus.Text = "";
+                    return;
+                }
                 if (fehler != null)
                 {
                     lblZusammenfassung.Text = "Datei konnte nicht gelesen werden.";
@@ -356,6 +378,8 @@ class MainForm : Form
         btnQuelleZip.Enabled = btnQuelleOrdner.Enabled = !an;
         btnSortieren.Enabled = !an && pakete.Any(p => p.Typ != PaketTyp.Unbekannt);
         fortschritt.Visible = an && max > 0;
+        btnAbbrechen.Visible = an; btnAbbrechen.Enabled = true;
+        if (!an) lblDetail.Text = "";
         if (max > 0) { fortschritt.Maximum = max; fortschritt.Value = 0; }
     }
 

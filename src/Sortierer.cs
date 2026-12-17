@@ -43,6 +43,11 @@ public static class Sortierer
 {
     const long SpeicherGrenze = 128L * 1024 * 1024; // größere Einträge werden über eine Temp-Datei gepuffert
     static readonly List<IDisposable> offen = new List<IDisposable>();
+    public static volatile bool Abbrechen;
+    static Action<string> detailMeldung;     // Feinanzeige (verschachtelte ZIPs, MB-Fortschritt)
+
+    static void Pruefe() { if (Abbrechen) throw new OperationCanceledException(); }
+    static void Detail(string text) { var d = detailMeldung; if (d != null) d(text); }
     static string tempOrdner;
 
     // Gibt geöffnete Quellen und Temp-Dateien frei (vor neuem Einlesen und beim Beenden).
@@ -70,9 +75,11 @@ public static class Sortierer
     // ---------- Einlesen ----------
 
     // fortschritt(nr, gesamt, name)
-    public static List<Paket> Einlesen(string quelle, Action<int, int, string> fortschritt)
+    public static List<Paket> Einlesen(string quelle, Action<int, int, string> fortschritt, Action<string> detail = null)
     {
         Schliessen();
+        Abbrechen = false;
+        detailMeldung = detail;
         var liste = new List<Paket>();
         if (Directory.Exists(quelle))
         {
@@ -80,7 +87,7 @@ public static class Sortierer
             int n = 0;
             foreach (var datei in dateien)
             {
-                n++;
+                n++; Pruefe();
                 if (fortschritt != null) fortschritt(n, dateien.Count, Path.GetFileName(datei));
                 VerarbeitenDatei(liste, datei, Path.GetFileName(datei), RelativerOrdner(quelle, datei), fortschritt, 0);
             }
@@ -137,8 +144,9 @@ public static class Sortierer
         int n = 0;
         foreach (var eintrag in eintraege)
         {
-            n++;
+            n++; Pruefe();
             if (fortschritt != null) fortschritt(n, eintraege.Count, eintrag.Name);
+            else Detail("in " + (praefix.Contains("/") ? praefix.Substring(praefix.LastIndexOf('/') + 1) : praefix) + ": Paket " + n + " von " + eintraege.Count + "  " + eintrag.Name);
             string ordner = eintrag.FullName.Substring(0, eintrag.FullName.Length - eintrag.Name.Length).TrimEnd('/', '\\').Replace('\\', '/');
             if (praefix.Length > 0) ordner = ordner.Length > 0 ? praefix + "/" + ordner : praefix;
             VerarbeitenEintrag(liste, eintrag, ordner, tiefe);
@@ -211,10 +219,18 @@ public static class Sortierer
         {
             var buf = new byte[1 << 16];
             int r;
+            long gelesen = 0;
+            DateTime letzte = DateTime.Now;
             while ((r = quelle.Read(buf, 0, buf.Length)) > 0)
             {
                 sha.TransformBlock(buf, 0, r, null, 0);
                 ziel.Write(buf, 0, r);
+                gelesen += r;
+                if ((DateTime.Now - letzte).TotalMilliseconds > 400)
+                {
+                    letzte = DateTime.Now; Pruefe();
+                    Detail("großer Eintrag: " + (gelesen >> 20) + " von " + (erwarteteLaenge >> 20) + " MB entpackt");
+                }
             }
             sha.TransformFinalBlock(buf, 0, 0);
             hash = BitConverter.ToString(sha.Hash).Replace("-", "").ToLowerInvariant();
@@ -271,12 +287,15 @@ public static class Sortierer
     public static KopierErgebnis Kopieren(List<Paket> pakete, string zielBT, string zielWS, bool unterordner,
                                           bool ersetzen, Action<int, Paket> fortschritt)
     {
+        Abbrechen = false;
+        detailMeldung = null;
         var erg = new KopierErgebnis();
         var schonGeschrieben = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase); // Zielpfad -> Hash
         int i = 0;
         foreach (var p in pakete)
         {
             i++;
+            if (Abbrechen) { p.Status = "abgebrochen"; erg.Uebersprungen++; continue; }
             try
             {
                 string basis = p.Typ == PaketTyp.ToyotaBT ? zielBT : p.Typ == PaketTyp.WarehouseService ? zielWS : null;
@@ -355,7 +374,23 @@ public static class Sortierer
     {
         using (var sha = SHA256.Create())
         using (var fs = new FileStream(pfad, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16))
-            return BitConverter.ToString(sha.ComputeHash(fs)).Replace("-", "").ToLowerInvariant();
+        {
+            var buf = new byte[1 << 16];
+            int r; long gelesen = 0, gesamt = fs.Length;
+            DateTime letzte = DateTime.Now;
+            while ((r = fs.Read(buf, 0, buf.Length)) > 0)
+            {
+                sha.TransformBlock(buf, 0, r, null, 0);
+                gelesen += r;
+                if (gesamt > (64L << 20) && (DateTime.Now - letzte).TotalMilliseconds > 400)
+                {
+                    letzte = DateTime.Now; Pruefe();
+                    Detail("prüfe " + Path.GetFileName(pfad) + ": " + (gelesen >> 20) + " von " + (gesamt >> 20) + " MB");
+                }
+            }
+            sha.TransformFinalBlock(buf, 0, 0);
+            return BitConverter.ToString(sha.Hash).Replace("-", "").ToLowerInvariant();
+        }
     }
 
     public static string Sha256(byte[] daten)
