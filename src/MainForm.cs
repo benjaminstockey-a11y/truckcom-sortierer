@@ -50,6 +50,7 @@ class MainForm : Form
         {
             if (beschaeftigt) { e.Cancel = MessageBox.Show("Es wird gerade kopiert. Trotzdem beenden?", Text, MessageBoxButtons.YesNo) != DialogResult.Yes; }
             EinstellungenUebernehmen();
+            if (!e.Cancel) Sortierer.Schliessen();
             if (!e.Cancel && updateInfo != null && !updateInstalliert)
             {
                 // Still installieren, ohne Neustart
@@ -215,13 +216,18 @@ class MainForm : Form
         var t = new Thread(() =>
         {
             List<Paket> ergebnis = null; Exception fehler = null;
-            int n = 0;
+            DateTime letzte = DateTime.MinValue;
             try
             {
-                ergebnis = Sortierer.Einlesen(pfad, name =>
+                ergebnis = Sortierer.Einlesen(pfad, (nr, gesamt, name) =>
                 {
-                    n++;
-                    if (n % 10 == 0) BeginInvoke((Action)(() => lblStatus.Text = "Lese " + n + " Pakete… " + name));
+                    if ((DateTime.Now - letzte).TotalMilliseconds < 150 && nr != gesamt) return;
+                    letzte = DateTime.Now;
+                    BeginInvoke((Action)(() =>
+                    {
+                        lblStatus.Text = "Lese Paket " + nr + " von " + gesamt + "…  " + name;
+                        if (gesamt > 0) { fortschritt.Visible = true; fortschritt.Maximum = gesamt; fortschritt.Value = Math.Min(nr, gesamt); }
+                    }));
                 });
             }
             catch (Exception ex) { fehler = ex; }

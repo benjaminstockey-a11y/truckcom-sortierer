@@ -14,8 +14,9 @@ public class Paket
     public PaketTyp Typ;
     public string Grund;         // woran erkannt
     public string Hash;
+    public long Groesse;
     public string Status = "";
-    public Func<byte[]> Lesen;   // liefert den Dateiinhalt
+    public Func<Stream> Oeffnen; // liefert den Dateiinhalt als Stream (nichts wird im Speicher gehalten)
 
     public string TypText
     {
@@ -36,40 +37,57 @@ public class KopierErgebnis
     public int Kopiert, Vorhanden, Doppelt, Konflikt, Ersetzt, Uebersprungen, Fehler;
 }
 
+// Liest auch sehr große Downloads (> 2 GB, ZIP64): Die Quelle wird nie komplett in den Speicher geladen,
+// sondern direkt von der Festplatte gelesen. Nur einzelne (kleine) Pakete werden kurz gepuffert.
 public static class Sortierer
 {
+    const long SpeicherGrenze = 128L * 1024 * 1024; // größere Einträge werden über eine Temp-Datei gepuffert
+    static readonly List<IDisposable> offen = new List<IDisposable>();
+    static string tempOrdner;
+
+    // Gibt geöffnete Quellen und Temp-Dateien frei (vor neuem Einlesen und beim Beenden).
+    public static void Schliessen()
+    {
+        foreach (var d in offen) { try { d.Dispose(); } catch { } }
+        offen.Clear();
+        if (tempOrdner != null)
+        {
+            try { Directory.Delete(tempOrdner, true); } catch { }
+            tempOrdner = null;
+        }
+    }
+
+    static string TempDatei()
+    {
+        if (tempOrdner == null)
+        {
+            tempOrdner = Path.Combine(Path.GetTempPath(), "TruckCom-Sortierer", Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(tempOrdner);
+        }
+        return Path.Combine(tempOrdner, Guid.NewGuid().ToString("N") + ".zip");
+    }
+
     // ---------- Einlesen ----------
 
-    public static List<Paket> Einlesen(string quelle, Action<string> fortschritt)
+    // fortschritt(nr, gesamt, name)
+    public static List<Paket> Einlesen(string quelle, Action<int, int, string> fortschritt)
     {
+        Schliessen();
         var liste = new List<Paket>();
         if (Directory.Exists(quelle))
         {
-            foreach (var datei in Directory.EnumerateFiles(quelle, "*.zip", SearchOption.AllDirectories))
+            var dateien = Directory.EnumerateFiles(quelle, "*.zip", SearchOption.AllDirectories).ToList();
+            int n = 0;
+            foreach (var datei in dateien)
             {
-                string rel = RelativerOrdner(quelle, datei);
-                string pfad = datei;
-                if (fortschritt != null) fortschritt(Path.GetFileName(datei));
-                byte[] daten = File.ReadAllBytes(datei);
-                Verarbeiten(liste, Path.GetFileName(datei), rel, daten, delegate { return File.ReadAllBytes(pfad); }, 0);
+                n++;
+                if (fortschritt != null) fortschritt(n, dateien.Count, Path.GetFileName(datei));
+                VerarbeitenDatei(liste, datei, Path.GetFileName(datei), RelativerOrdner(quelle, datei), fortschritt, 0);
             }
         }
         else if (File.Exists(quelle))
         {
-            byte[] daten = File.ReadAllBytes(quelle);
-            using (var zip = new ZipArchive(new MemoryStream(daten), ZipArchiveMode.Read))
-            {
-                // Ist die gewählte Datei selbst schon ein einzelnes Paket?
-                PaketTyp t; string g;
-                if (ErkennenAusZip(zip, out t, out g))
-                {
-                    liste.Add(NeuesPaket(Path.GetFileName(quelle), "", t, g, daten, delegate { return daten; }));
-                }
-                else
-                {
-                    ContainerDurchsuchen(liste, zip, "", fortschritt, 0);
-                }
-            }
+            VerarbeitenDatei(liste, quelle, Path.GetFileName(quelle), "", fortschritt, 0, true);
         }
         else
         {
@@ -78,60 +96,143 @@ public static class Sortierer
         return liste.OrderBy(p => p.Typ).ThenBy(p => p.Herkunft).ThenBy(p => p.Name).ToList();
     }
 
-    static void ContainerDurchsuchen(List<Paket> liste, ZipArchive zip, string praefix, Action<string> fortschritt, int tiefe)
+    // Eine ZIP-Datei auf der Festplatte: entweder selbst ein Paket oder ein Container mit Paketen.
+    static void VerarbeitenDatei(List<Paket> liste, string pfad, string name, string ordner,
+                                 Action<int, int, string> fortschritt, int tiefe, bool istQuelle = false)
     {
-        foreach (var eintrag in zip.Entries)
+        ZipArchive zip = null;
+        try { zip = new ZipArchive(new FileStream(pfad, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16), ZipArchiveMode.Read); }
+        catch (InvalidDataException)
         {
-            if (!eintrag.FullName.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)) continue;
-            if (fortschritt != null) fortschritt(eintrag.Name);
-            byte[] daten = EintragLesen(eintrag);
-            string ordner = eintrag.FullName.Length > eintrag.Name.Length
-                ? eintrag.FullName.Substring(0, eintrag.FullName.Length - eintrag.Name.Length).TrimEnd('/')
-                : "";
+            if (istQuelle) throw new InvalidDataException("Die Datei ist keine gültige ZIP-Datei oder unvollständig heruntergeladen.");
+            zip = null;
+        }
+
+        PaketTyp typ; string grund;
+        if (zip != null && ErkennenAusZip(zip, out typ, out grund))
+        {
+            zip.Dispose();
+            liste.Add(NeuesPaket(name, ordner, typ, grund, HashDatei(pfad), new FileInfo(pfad).Length,
+                                 delegate { return File.OpenRead(pfad); }));
+            return;
+        }
+        if (zip != null && HatZips(zip) && tiefe < 3)
+        {
+            offen.Add(zip);
+            string praefix = istQuelle ? "" : (ordner.Length > 0 ? ordner + "/" + name : name);
+            ContainerDurchsuchen(liste, zip, praefix, istQuelle ? fortschritt : null, tiefe);
+            return;
+        }
+        if (zip != null) zip.Dispose();
+        if (istQuelle) return; // ZIP ohne Pakete -> leere Liste
+
+        typ = AusOrdnername(ordner);
+        liste.Add(NeuesPaket(name, ordner, typ, typ == PaketTyp.Unbekannt ? "nicht erkannt" : "Ordnername",
+                             HashDatei(pfad), new FileInfo(pfad).Length, delegate { return File.OpenRead(pfad); }));
+    }
+
+    static void ContainerDurchsuchen(List<Paket> liste, ZipArchive zip, string praefix, Action<int, int, string> fortschritt, int tiefe)
+    {
+        var eintraege = zip.Entries.Where(e => e.Name.Length > 0 && e.FullName.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)).ToList();
+        int n = 0;
+        foreach (var eintrag in eintraege)
+        {
+            n++;
+            if (fortschritt != null) fortschritt(n, eintraege.Count, eintrag.Name);
+            string ordner = eintrag.FullName.Substring(0, eintrag.FullName.Length - eintrag.Name.Length).TrimEnd('/', '\\').Replace('\\', '/');
             if (praefix.Length > 0) ordner = ordner.Length > 0 ? praefix + "/" + ordner : praefix;
-            byte[] kopie = daten;
-            Verarbeiten(liste, eintrag.Name, ordner, daten, delegate { return kopie; }, tiefe);
+            VerarbeitenEintrag(liste, eintrag, ordner, tiefe);
         }
     }
 
-    static void Verarbeiten(List<Paket> liste, string name, string ordner, byte[] daten, Func<byte[]> lesen, int tiefe)
+    // Ein ZIP-Eintrag innerhalb eines Containers.
+    static void VerarbeitenEintrag(List<Paket> liste, ZipArchiveEntry eintrag, string ordner, int tiefe)
     {
-        PaketTyp typ = PaketTyp.Unbekannt; string grund = "";
-        ZipArchive inner = null;
-        try { inner = new ZipArchive(new MemoryStream(daten), ZipArchiveMode.Read); }
-        catch { inner = null; }
+        ZipArchiveEntry e = eintrag;
+        Func<Stream> oeffnen = delegate { return e.Open(); };
 
-        if (inner != null)
+        // Kurz puffern (seekbar machen) und dabei Prüfsumme bilden
+        string tempPfad;
+        string hash;
+        long groesse;
+        Stream puffer = Puffern(oeffnen, eintrag.Length, out tempPfad, out hash, out groesse);
+        bool behalten = false;
+        try
         {
-            using (inner)
+            ZipArchive inner = null;
+            try { inner = new ZipArchive(puffer, ZipArchiveMode.Read, true); } catch { inner = null; }
+
+            PaketTyp typ; string grund;
+            if (inner != null && ErkennenAusZip(inner, out typ, out grund))
             {
-                if (ErkennenAusZip(inner, out typ, out grund))
-                {
-                    liste.Add(NeuesPaket(name, ordner, typ, grund, daten, lesen));
-                    return;
-                }
-                // Kein Paket, aber weitere ZIPs darin (z. B. gezippter Download in ZIP)?
-                bool hatZips = inner.Entries.Any(e => e.FullName.EndsWith(".zip", StringComparison.OrdinalIgnoreCase));
-                if (hatZips && tiefe < 3)
-                {
-                    string p = ordner.Length > 0 ? ordner + "/" + name : name;
-                    ContainerDurchsuchen(liste, inner, p, null, tiefe + 1);
-                    return;
-                }
+                inner.Dispose();
+                liste.Add(NeuesPaket(eintrag.Name, ordner, typ, grund, hash, groesse, oeffnen));
+                return;
+            }
+            if (inner != null && HatZips(inner) && tiefe < 3)
+            {
+                // Gezippter Container in der ZIP: Puffer offen lassen, solange die Liste gebraucht wird
+                behalten = true;
+                offen.Add(inner);
+                offen.Add(puffer);
+                string p = ordner.Length > 0 ? ordner + "/" + eintrag.Name : eintrag.Name;
+                ContainerDurchsuchen(liste, inner, p, null, tiefe + 1);
+                return;
+            }
+            if (inner != null) inner.Dispose();
+
+            typ = AusOrdnername(ordner);
+            liste.Add(NeuesPaket(eintrag.Name, ordner, typ, typ == PaketTyp.Unbekannt ? "nicht erkannt" : "Ordnername", hash, groesse, oeffnen));
+        }
+        finally
+        {
+            if (!behalten)
+            {
+                puffer.Dispose();
+                if (tempPfad != null) { try { File.Delete(tempPfad); } catch { } }
             }
         }
-        // Inhalt nicht eindeutig -> nach Ordnernamen
-        typ = AusOrdnername(ordner);
-        grund = typ == PaketTyp.Unbekannt ? "nicht erkannt" : "Ordnername";
-        liste.Add(NeuesPaket(name, ordner, typ, grund, daten, lesen));
     }
 
-    static Paket NeuesPaket(string name, string ordner, PaketTyp typ, string grund, byte[] daten, Func<byte[]> lesen)
+    // Liest einen Stream vollständig in einen seekbaren Puffer (Speicher oder Temp-Datei) und berechnet SHA-256.
+    static Stream Puffern(Func<Stream> oeffnen, long erwarteteLaenge, out string tempPfad, out string hash, out long laenge)
+    {
+        tempPfad = null;
+        Stream ziel;
+        if (erwarteteLaenge > SpeicherGrenze)
+        {
+            tempPfad = TempDatei();
+            ziel = new FileStream(tempPfad, FileMode.Create, FileAccess.ReadWrite, FileShare.None, 1 << 16, FileOptions.DeleteOnClose);
+        }
+        else ziel = new MemoryStream(erwarteteLaenge > 0 ? (int)erwarteteLaenge : 4096);
+
+        using (var sha = SHA256.Create())
+        using (var quelle = oeffnen())
+        {
+            var buf = new byte[1 << 16];
+            int r;
+            while ((r = quelle.Read(buf, 0, buf.Length)) > 0)
+            {
+                sha.TransformBlock(buf, 0, r, null, 0);
+                ziel.Write(buf, 0, r);
+            }
+            sha.TransformFinalBlock(buf, 0, 0);
+            hash = BitConverter.ToString(sha.Hash).Replace("-", "").ToLowerInvariant();
+        }
+        laenge = ziel.Length;
+        ziel.Position = 0;
+        return ziel;
+    }
+
+    static bool HatZips(ZipArchive zip)
+    {
+        return zip.Entries.Any(e => e.FullName.EndsWith(".zip", StringComparison.OrdinalIgnoreCase));
+    }
+
+    static Paket NeuesPaket(string name, string ordner, PaketTyp typ, string grund, string hash, long groesse, Func<Stream> oeffnen)
     {
         var p = new Paket();
-        p.Name = name; p.Herkunft = ordner; p.Typ = typ; p.Grund = grund; p.Lesen = lesen;
-        p.Hash = Sha256(daten);
-        // Widerspruch zwischen Ordnername und Inhalt melden
+        p.Name = name; p.Herkunft = ordner; p.Typ = typ; p.Grund = grund; p.Hash = hash; p.Groesse = groesse; p.Oeffnen = oeffnen;
         PaketTyp laut = AusOrdnername(ordner);
         if (grund == "Inhalt" && laut != PaketTyp.Unbekannt && laut != typ)
             p.Status = "Achtung: liegt im Ordner " + (laut == PaketTyp.ToyotaBT ? "ToyotaBT" : "Warehouse") + ", Inhalt passt aber zu " + p.TypText;
@@ -196,8 +297,8 @@ public static class Sortierer
 
                 if (File.Exists(ziel))
                 {
-                    string vorhanden = Sha256(File.ReadAllBytes(ziel));
-                    if (vorhanden == p.Hash)
+                    bool gleich = new FileInfo(ziel).Length == p.Groesse && HashDatei(ziel) == p.Hash;
+                    if (gleich)
                     {
                         p.Status = "schon vorhanden"; erg.Vorhanden++; schonGeschrieben[ziel] = p.Hash; continue;
                     }
@@ -210,7 +311,9 @@ public static class Sortierer
                 Directory.CreateDirectory(zielOrdner);
                 bool gabEs = File.Exists(ziel);
                 string tmp = ziel + ".tmp";
-                File.WriteAllBytes(tmp, p.Lesen());
+                using (var src = p.Oeffnen())
+                using (var dst = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None, 1 << 16))
+                    src.CopyTo(dst, 1 << 16);
                 if (gabEs) File.Delete(ziel);
                 File.Move(tmp, ziel);
                 schonGeschrieben[ziel] = p.Hash;
@@ -240,22 +343,19 @@ public static class Sortierer
 
     // ---------- Hilfen ----------
 
-    static byte[] EintragLesen(ZipArchiveEntry e)
-    {
-        using (var s = e.Open())
-        using (var ms = new MemoryStream())
-        {
-            s.CopyTo(ms);
-            return ms.ToArray();
-        }
-    }
-
     static string RelativerOrdner(string basis, string datei)
     {
         string b = Path.GetFullPath(basis).TrimEnd('\\', '/') + Path.DirectorySeparatorChar;
         string d = Path.GetDirectoryName(Path.GetFullPath(datei)) + Path.DirectorySeparatorChar;
         string rel = d.StartsWith(b, StringComparison.OrdinalIgnoreCase) ? d.Substring(b.Length) : d;
         return rel.Replace('\\', '/').TrimEnd('/');
+    }
+
+    public static string HashDatei(string pfad)
+    {
+        using (var sha = SHA256.Create())
+        using (var fs = new FileStream(pfad, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16))
+            return BitConverter.ToString(sha.ComputeHash(fs)).Replace("-", "").ToLowerInvariant();
     }
 
     public static string Sha256(byte[] daten)
