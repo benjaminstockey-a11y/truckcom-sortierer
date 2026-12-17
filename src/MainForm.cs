@@ -48,7 +48,7 @@ class MainForm : Form
         EinzelinstanzEmpfangen();
         waechter.NeueZip += pfad => { try { BeginInvoke((Action)(() => AutoNeueZip(pfad))); } catch { } };
         UeberwachungAnwenden(false);
-        updateTimer = new System.Windows.Forms.Timer { Interval = 6 * 60 * 60 * 1000 };
+        updateTimer = new System.Windows.Forms.Timer { Interval = 60 * 60 * 1000 };
         updateTimer.Tick += (s, e) => UpdateImHintergrund();
         updateTimer.Start();
         toyotaTimer = new System.Windows.Forms.Timer { Interval = 30 * 60 * 1000 };
@@ -75,6 +75,11 @@ class MainForm : Form
                 e.Cancel = true;
                 EinstellungenUebernehmen();
                 Hide();
+                if (updateInfo != null && !updateInstalliert && !beschaeftigt && !autoLaeuft && erwartet.Count == 0)
+                {
+                    UpdateStarten();   // startet die neue Version unsichtbar im Hintergrund neu
+                    return;
+                }
                 if (!einst.HinweisHintergrundGezeigt)
                 {
                     einst.HinweisHintergrundGezeigt = true; einst.Speichern();
@@ -687,6 +692,8 @@ class MainForm : Form
         btnAbbrechen.Visible = an; btnAbbrechen.Enabled = true;
         if (!an) lblDetail.Text = "";
         if (!an && autoWarteschlange.Count > 0) BeginInvoke((Action)AutoWeiter);
+        if (!an && !Visible && updateInfo != null && !updateInstalliert && autoWarteschlange.Count == 0 && erwartet.Count == 0 && !autoLaeuft)
+            BeginInvoke((Action)UpdateStarten);
         if (max > 0) { fortschritt.Maximum = max; fortschritt.Value = 0; }
     }
 
@@ -705,6 +712,7 @@ class MainForm : Form
 
     void UpdateImHintergrund()
     {
+        letzteUpdatePruefung = DateTime.Now;
         bool admin = einst.Adminkanal;
         var t = new Thread(() =>
         {
@@ -723,7 +731,7 @@ class MainForm : Form
                         return;
                     }
                     // Sonst nicht mitten in der Arbeit stören: Hinweis zeigen, beim Schließen wird automatisch installiert.
-                    updateText.Text = "Neue Version " + info.Version + " verfügbar" + (string.IsNullOrEmpty(info.Text) ? "" : ": " + info.Text) + "  –  wird beim Schließen automatisch installiert.";
+                    updateText.Text = "Neue Version " + info.Version + " verfügbar" + (string.IsNullOrEmpty(info.Text) ? "" : ": " + info.Text) + "  –  wird automatisch installiert, sobald du das Fenster schließt.";
                     updateLeiste.Visible = true;
                 }));
             }
@@ -783,8 +791,11 @@ class MainForm : Form
         };
     }
 
+    DateTime letzteUpdatePruefung = DateTime.MinValue;
+
     void Anzeigen()
     {
+        if ((DateTime.Now - letzteUpdatePruefung).TotalMinutes > 10) UpdateImHintergrund();
         startVersteckt = false;
         Show();
         if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
