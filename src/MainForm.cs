@@ -522,6 +522,7 @@ class MainForm : Form
                 }
                 pakete = ergebnis;
                 Sortierer.RegelnAnwenden(pakete, einst.Regeln);
+                ToyotaListe.GesehenMerken(pakete.Select(p => p.Name));   // gilt als heruntergeladen, auch wenn TruckCom die ZIP später wegräumt
                 ListeAnzeigen();
                 if (danach != null) danach();
             }));
@@ -973,12 +974,21 @@ class MainForm : Form
         var gruppen = liste.GroupBy(ToyotaListe.Bereich).OrderByDescending(g => g.Count()).ToList();
         string text = string.Join("\n", gruppen.Take(12).Select(g => "  • " + g.Key + ":  " + g.Count() + " Pakete"));
         if (gruppen.Count > 12) text += "\n  … und " + (gruppen.Count - 12) + " weitere Bereiche";
+        string beispiele = string.Join("\n", liste.Take(5).Select(f => "  " + f.Name));
         var antwort = MessageBox.Show(this,
-            liste.Count + " Pakete von der Toyota-Seite fehlen in deinen TruckCom-Ordnern:\n\n" + text +
-            "\n\nSo viele lade ich nicht einzeln herunter. Soll ich die " + Math.Min(gruppen.Count, 12) + " Toyota-Ordner im Browser öffnen?\n" +
-            "Dort jeweils oben auf „Herunterladen“ klicken – die Überwachung sortiert alles automatisch ein.\n(Bitte im WLAN – das sind viele Daten.)",
-            Text, MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+            liste.Count + " Pakete von der Toyota-Seite wurden noch nie heruntergeladen:\n\n" + text +
+            "\n\nz. B.:\n" + beispiele +
+            "\n\n[Ja]  Die " + Math.Min(gruppen.Count, 12) + " Toyota-Ordner im Browser öffnen. Dort alles markieren (Kreis links neben „Name“) und oben auf „Herunterladen“ klicken – die Überwachung sortiert automatisch ein. (Bitte im WLAN.)" +
+            "\n\n[Nein]  Alle " + liste.Count + " als „schon vorhanden“ merken und nicht mehr melden – z. B. wenn TruckCom sie schon hat. Danach meldet die Prüfung nur noch wirklich neue Pakete." +
+            "\n\n[Abbrechen]  Nichts tun.",
+            Text, MessageBoxButtons.YesNoCancel, MessageBoxIcon.Question);
         vieleFehlende = null;
+        if (antwort == DialogResult.No)
+        {
+            ToyotaListe.GesehenMerken(liste.Select(f => f.Name));
+            einst.LetztePruefungText = liste.Count + " Pakete als vorhanden gemerkt"; einst.Speichern(); ToyotaStatusZeigen();
+            return;
+        }
         if (antwort != DialogResult.Yes) return;
         if (!waechter.Aktiv) waechter.Start(DownloadWaechter.DownloadsOrdner());
         foreach (var g in gruppen.Take(12))

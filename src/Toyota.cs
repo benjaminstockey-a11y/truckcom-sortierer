@@ -192,8 +192,10 @@ static class ToyotaListe
             catch { }
         }
         var geladen = GeladenLesen();
+        var gesehen = GesehenLesen();
         return liste.Where(ImBereich)
                     .Where(e => !vorhanden.Contains(e.Name))
+                    .Where(e => !gesehen.Contains(e.Name))
                     .Where(e => !geladen.Contains(Schluessel(e)))
                     .GroupBy(e => e.Name, StringComparer.OrdinalIgnoreCase).Select(g => g.OrderByDescending(x => x.Geaendert).First())
                     .OrderBy(e => e.Ordner).ThenBy(e => e.Name)
@@ -201,6 +203,28 @@ static class ToyotaListe
     }
 
     static string Schluessel(SpEintrag e) { return e.Name.ToLowerInvariant() + "|" + e.Geaendert.ToString("yyyyMMddHHmmss"); }
+
+    // Alle Paketnamen, die schon einmal in einem Download/einer Quelle waren (auch wenn TruckCom die ZIP danach verarbeitet/entfernt)
+    static string GesehenDatei { get { return Path.Combine(App.DataDir, "pakete-gesehen.txt"); } }
+
+    static HashSet<string> GesehenLesen()
+    {
+        try { return File.Exists(GesehenDatei) ? new HashSet<string>(File.ReadAllLines(GesehenDatei, Encoding.UTF8), StringComparer.OrdinalIgnoreCase) : new HashSet<string>(StringComparer.OrdinalIgnoreCase); }
+        catch { return new HashSet<string>(StringComparer.OrdinalIgnoreCase); }
+    }
+
+    public static void GesehenMerken(IEnumerable<string> namen)
+    {
+        try
+        {
+            var vorhanden = GesehenLesen();
+            var neu = namen.Where(n => !string.IsNullOrEmpty(n)).Select(OhneZaehler).Where(n => vorhanden.Add(n)).ToList();
+            if (neu.Count == 0) return;
+            Directory.CreateDirectory(App.DataDir);
+            File.AppendAllLines(GesehenDatei, neu, Encoding.UTF8);
+        }
+        catch { }
+    }
 
     static HashSet<string> GeladenLesen()
     {
