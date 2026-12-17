@@ -35,10 +35,22 @@ static class ToyotaListe
     // Prüft, ob eine Excel-Datei die SharePoint-Verbindung enthält, und kopiert sie in den Datenordner.
     public static void Einrichten(string quelle)
     {
-        if (SharePointAdresse(quelle) == null)
+        // Auch lesen, wenn die Datei gerade in Excel geöffnet ist
+        byte[] inhalt;
+        try
+        {
+            using (var fs = new FileStream(quelle, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+            using (var ms = new MemoryStream()) { fs.CopyTo(ms); inhalt = ms.ToArray(); }
+        }
+        catch (Exception ex) { throw new Exception("Die Datei konnte nicht gelesen werden: " + ex.Message); }
+        string tmp = Path.Combine(Path.GetTempPath(), "toyota-liste-pruefen-" + Guid.NewGuid().ToString("N") + ".xlsx");
+        File.WriteAllBytes(tmp, inhalt);
+        string adresse;
+        try { adresse = SharePointAdresse(tmp); } finally { try { File.Delete(tmp); } catch { } }
+        if (adresse == null)
             throw new Exception("Diese Excel-Datei enthält keine SharePoint-Verbindung.\n\nBitte auf der Toyota-Seite „In Excel exportieren“ wählen, die Tabelle in Excel als .xlsx speichern und diese Datei hier auswählen.");
         Directory.CreateDirectory(App.DataDir);
-        File.Copy(quelle, Datei, true);
+        File.WriteAllBytes(Datei, inhalt);
     }
 
     // Liest aus connections.xml die SharePoint-Adresse (https://host)
@@ -46,7 +58,8 @@ static class ToyotaListe
     {
         try
         {
-            using (var z = ZipFile.OpenRead(xlsx))
+            using (var fs = new FileStream(xlsx, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+            using (var z = new ZipArchive(fs, ZipArchiveMode.Read))
             {
                 var e = z.GetEntry("xl/connections.xml");
                 if (e == null) return null;
